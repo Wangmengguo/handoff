@@ -1,130 +1,90 @@
-import asyncio
-import signal
+"""Lifecycle tests for `handoff tail` / `handoff list --follow` (v0.3.9).
+
+Upstream v0.3.9 collapsed the standalone tail implementation: ``handoff tail``
+is now an alias that dispatches to ``handoff list --follow``, and ``cmd_list``
+refuses ``--follow`` unless both stdin and stdout are a TTY.  The old
+independent tail / signal-handler / terminal-stop API no longer exists, so
+these tests cover the two public seams that remain:
+
+  1. ``cmd_tail`` forwards ``--follow`` to ``cmd_list`` and the non-TTY path
+     exits before launching the TUI.
+  2. ``JsonlViewerScreen`` constructs from the documented 5-argument signature
+     (the call the TUI's detail view makes via ``make_viewer_screen``).
+"""
+
+import os
+import sys
 import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from cli.commands import tail
-from cli.jsonl_viewer import JsonlViewerScreen, install_exit_signal_handlers
+from cli.commands import list as list_cmd
+from cli.jsonl_viewer import JsonlViewerScreen, make_viewer_screen
 
 
-class _Conn:
-    def close(self):
-        pass
+class TailDispatchTests(unittest.TestCase):
+    def test_tail_appends_follow_and_delegates_to_list(self):
+        # `handoff tail` does `from .list import cmd_list` inside the function,
+        # so patching the symbol on cli.commands.list is picked up at call time.
+        with mock.patch("cli.commands.list.cmd_list") as cmd_list:
+            config = object()
+            tail.cmd_tail(["run-1"], config)
+        self.assertTrue(cmd_list.called)
+        self.assertEqual(cmd_list.call_args.args[0], ["run-1", "--follow"])
+
+    def test_tail_passes_config_through(self):
+        config = object()
+        with mock.patch("cli.commands.list.cmd_list") as cmd_list:
+            tail.cmd_tail([], config)
+        self.assertIs(cmd_list.call_args.args[1], config)
 
 
-class TailTtyTests(unittest.TestCase):
-    def test_non_tty_stdin_exits_before_db_access(self):
+class ListFollowNonTtyTests(unittest.TestCase):
+    def _fake_conn_with_one_row(self):
+        # A single non-empty row is enough to pass the `if not rows` guard and
+        # reach the non-TTY --follow check; the row's columns are never indexed
+        # along that path (no selector → _ensure_row returns early).
+        conn = mock.Mock()
+        conn.execute.return_value.fetchall.return_value = [object()]
+        return conn
+
+    def test_follow_without_tty_exits_2(self):
+        config = mock.Mock()
         with (
-            mock.patch.object(tail.sys.stdin, "isatty", return_value=False),
-            mock.patch.object(tail.sys.stdout, "isatty", return_value=True),
-            mock.patch.object(tail, "get_db") as get_db,
-            self.assertRaisesRegex(SystemExit, "2"),
+            mock.patch.object(list_cmd.sys, "stdin", new=mock.Mock(isatty=lambda: False)),
+            mock.patch.object(list_cmd.sys, "stdout", new=mock.Mock(isatty=lambda: False)),
+            mock.patch.object(list_cmd, "get_db", return_value=self._fake_conn_with_one_row()),
+            self.assertRaisesRegex(SystemExit, r"^2$") as ctx,
         ):
-            tail.cmd_tail([])
-        get_db.assert_not_called()
-
-    def test_non_tty_stdout_exits_before_db_access(self):
-        with (
-            mock.patch.object(tail.sys.stdin, "isatty", return_value=True),
-            mock.patch.object(tail.sys.stdout, "isatty", return_value=False),
-            mock.patch.object(tail, "get_db") as get_db,
-            self.assertRaisesRegex(SystemExit, "2"),
-        ):
-            tail.cmd_tail([])
-        get_db.assert_not_called()
-
-    def test_tty_invocation_reaches_viewer(self):
-        row = {
-            "run_id": "run-1",
-            "jsonl_path": __file__,
-            "status": "success",
-            "created_at": "now",
-            "cwd": "/tmp",
-            "uuid": "uuid-1",
-        }
-        run_tail = mock.Mock()
-        with (
-            mock.patch.object(tail.sys.stdin, "isatty", return_value=True),
-            mock.patch.object(tail.sys.stdout, "isatty", return_value=True),
-            mock.patch.object(tail, "get_db", return_value=_Conn()),
-            mock.patch.object(tail, "find_run", return_value=row),
-            mock.patch.object(tail, "task_paths", return_value=("p", "o", "r")),
-            mock.patch("cli.jsonl_viewer.run_tail", run_tail),
-        ):
-            tail.cmd_tail(["run-1"])
-        self.assertTrue(run_tail.called)
-        self.assertTrue(run_tail.call_args.kwargs["terminal"])
+            list_cmd.cmd_list(["--follow"], config)
+        self.assertEqual(ctx.exception.code, 2)
 
 
-class ViewerLifecycleTests(unittest.IsolatedAsyncioTestCase):
-    def _screen(self, root: str, status_fn):
-        jsonl = Path(root, "run.jsonl")
-        output = Path(root, "run.out.txt")
-        result = Path(root, "run.result.md")
-        jsonl.write_text("", encoding="utf-8")
-        output.write_text("", encoding="utf-8")
-        screen = JsonlViewerScreen(
-            str(jsonl), "prompt", str(output), str(result),
-            {"run_id": "run-1"}, status_fn=status_fn,
-        )
-        screen._poll_interval = 0.005
-        return screen, output, result
-
-    async def test_running_to_terminal_stops_after_stable_window(self):
-        statuses = iter(["running", "success", "success", "success", "success"])
-        calls = 0
-
-        def status():
-            nonlocal calls
-            calls += 1
-            return next(statuses, "success")
-
+class ViewerConstructionTests(unittest.TestCase):
+    def test_make_viewer_screen_uses_documented_signature(self):
         with tempfile.TemporaryDirectory() as root:
-            screen, _, _ = self._screen(root, status)
-            await asyncio.wait_for(
-                screen._poll_jsonl.__wrapped__(screen), timeout=0.2
-            )
-        self.assertFalse(screen._keep_polling)
-        self.assertGreaterEqual(calls, 4)
+            jl = os.path.join(root, "run.jsonl")
+            out = os.path.join(root, "run.out.txt")
+            res = os.path.join(root, "run.result.md")
+            for p in (jl, out, res):
+                open(p, "w", encoding="utf-8").close()
+            screen = make_viewer_screen(jl, "prompt", out, res, {"run_id": "run-1"})
+            self.assertIsInstance(screen, JsonlViewerScreen)
 
-    async def test_terminal_startup_catches_late_result_then_stops(self):
+    def test_jsonl_viewer_does_not_accept_terminal_status_kwargs(self):
+        # Regression guard: the old terminal-stop seam (status_fn= / terminal=)
+        # is gone.  The TUI must call the 5-argument signature; passing the old
+        # kwargs now raises TypeError, proving the seam was removed rather than
+        # silently ignored.
         with tempfile.TemporaryDirectory() as root:
-            screen, output, result = self._screen(root, lambda: "success")
-            screen._terminal = True
-
-            async def finish_write():
-                await asyncio.sleep(0.003)
-                result.write_text("late result", encoding="utf-8")
-                output.write_text("RESULT=late", encoding="utf-8")
-
-            await asyncio.gather(
-                screen._poll_jsonl.__wrapped__(screen), finish_write()
-            )
-        self.assertFalse(screen._keep_polling)
-        self.assertEqual(screen._result_text, "late result")
-
-
-class SignalHandlerTests(unittest.TestCase):
-    def test_hup_and_term_exit_and_handlers_are_restored(self):
-        app = mock.Mock()
-        installed = {}
-        previous = object()
-
-        def fake_signal(sig, handler):
-            installed[sig] = handler
-            return previous
-
-        with mock.patch("cli.jsonl_viewer.signal.signal", side_effect=fake_signal):
-            teardown = install_exit_signal_handlers(app)
-            for sig in (signal.SIGHUP, signal.SIGTERM):
-                installed[sig](sig, None)
-            teardown()
-
-        self.assertEqual(app.exit.call_count, 2)
-        self.assertEqual(installed[signal.SIGHUP], previous)
-        self.assertEqual(installed[signal.SIGTERM], previous)
+            jl = os.path.join(root, "run.jsonl")
+            open(jl, "w", encoding="utf-8").close()
+            with self.assertRaises(TypeError):
+                JsonlViewerScreen(
+                    jl, "prompt", jl, jl, {"run_id": "run-1"},
+                    status_fn=lambda: "running", terminal=False,
+                )
 
 
 if __name__ == "__main__":

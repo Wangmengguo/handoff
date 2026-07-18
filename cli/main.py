@@ -6,6 +6,31 @@ import sys
 from . import __version__
 
 
+def _extract_cwd(argv: list[str]) -> str:
+    """Lightweight pre-scan for the --cwd target directory.
+
+    Returns the resolved absolute directory when a `--cwd <dir>` is present,
+    otherwise the empty string (Config falls back to os.getcwd()).  The last
+    occurrence wins, mirroring the full parsers in cmd_run / cmd_open /
+    cmd_resume.  Complex cases (the value
+    coming after --text/-- via `--`) are intentionally not handled — those
+    commands reject --cwd in those positions anyway, and a missing resolution
+    here is safe: env expansion simply falls back to the launched-from cwd,
+    which is the pre-fix behavior.
+    """
+    cwd = ""
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--" or a == "--text" or a.startswith("--text="):
+            break
+        if a == "--cwd":
+            if i + 1 < len(argv):
+                cwd = argv[i + 1]
+        i += 1
+    return os.path.abspath(os.path.expanduser(cwd)) if cwd else ""
+
+
 def usage(config=None):
     print(
         """usage:
@@ -101,7 +126,16 @@ def main():
     from .commands.tail import cmd_tail
     from .commands.new import cmd_new
 
-    config = Config()
+    # Resolve --cwd early for commands that carry a target directory, so the
+    # project-local .env is read from the target project (not the launched-
+    # from directory) before ${ENV_VAR} expansion runs in Config.  `list
+    # --cwd` is a boolean flag (full path display), not a directory, so it is
+    # excluded here and resolved later by the command itself.
+    config_cwd = ""
+    if subcmd in ("run", "open", "resume"):
+        config_cwd = _extract_cwd(rest)
+
+    config = Config(cwd=config_cwd)
 
     if subcmd == "run":
         cmd_run(rest, config)

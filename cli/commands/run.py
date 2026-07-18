@@ -125,6 +125,7 @@ def cmd_run(argv: list[str], config: Config):
 
     if not cwd:
         cwd = os.getcwd()
+    cwd = os.path.abspath(os.path.expanduser(cwd))
     if not os.path.isdir(cwd):
         print(f"handoff run: cwd not found: {cwd}", file=sys.stderr)
         sys.exit(2)
