@@ -332,8 +332,38 @@ class RunListScreen(Screen):
         }
 
         from .jsonl_viewer import make_viewer_screen
-        viewer = make_viewer_screen(jsonl_path, prompt_path, out_path, result_path, run_info)
+        viewer = make_viewer_screen(
+            jsonl_path, prompt_path, out_path, result_path, run_info,
+            status_fn=self._make_status_fn(run_id),
+            terminal=self._is_terminal(row["status"]),
+        )
         self.app.push_screen(viewer)
+
+    @staticmethod
+    def _is_terminal(status: str) -> bool:
+        """A run is terminal when it's no longer producing output."""
+        return (status or "") != "running"
+
+    @staticmethod
+    def _make_status_fn(run_id: str):
+        """Return a closure that re-queries a run's status on demand.
+
+        Opens a fresh short-lived connection each call so the viewer never
+        holds a sqlite connection across the Textual event loop.
+        """
+        from .core import get_db
+
+        def _status() -> str:
+            c = get_db()
+            try:
+                r = c.execute(
+                    "SELECT status FROM runs WHERE run_id = ?", (run_id,)
+                ).fetchone()
+                return r["status"] if r else ""
+            finally:
+                c.close()
+
+        return _status
 
     def action_go_resume(self) -> None:
         """Resume the selected session."""

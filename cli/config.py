@@ -160,16 +160,75 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_DOTENV_CACHE: dict[str, str] | None = None
+
+
+def _parse_dotenv_line(line: str) -> tuple[str, str] | None:
+    """Parse a minimal .env assignment: KEY=value or export KEY=value."""
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if stripped.startswith("export "):
+        stripped = stripped[len("export "):].lstrip()
+    if "=" not in stripped:
+        return None
+
+    key, raw_value = stripped.split("=", 1)
+    key = key.strip()
+    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+        return None
+
+    value = raw_value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1]
+    return key, value
+
+
+def _load_dotenv_values() -> dict[str, str]:
+    """Load optional dotenv values without mutating os.environ.
+
+    This keeps handoff usable with project-local secrets while preserving real
+    environment variables as the highest-precedence source.
+    """
+    global _DOTENV_CACHE
+    if _DOTENV_CACHE is not None:
+        return _DOTENV_CACHE
+
+    values: dict[str, str] = {}
+    paths = [
+        os.path.join(user_config_dir(), ".env"),
+        os.path.join(os.getcwd(), ".env"),
+    ]
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r") as f:
+                for line in f:
+                    parsed = _parse_dotenv_line(line)
+                    if parsed:
+                        key, value = parsed
+                        values[key] = value
+        except OSError:
+            continue
+
+    _DOTENV_CACHE = values
+    return values
+
+
+def _env_or_dotenv(name: str) -> str:
+    return os.environ.get(name, _load_dotenv_values().get(name, ""))
 
 
 def _expand_env_vars(value):
     """Recursively expand ${ENV_VAR} references in config string values.
 
-    Unset variables expand to the empty string (later caught by
-    ensure_backend_token_ready when a real token is required).
+    Unset variables fall back to project-local .env values, then expand to the
+    empty string (later caught by ensure_backend_token_ready when a real token
+    is required).
     """
     if isinstance(value, str):
-        return _ENV_VAR_RE.sub(lambda m: os.environ.get(m.group(1), ""), value)
+        return _ENV_VAR_RE.sub(lambda m: _env_or_dotenv(m.group(1)), value)
     if isinstance(value, dict):
         return {k: _expand_env_vars(v) for k, v in value.items()}
     if isinstance(value, list):
