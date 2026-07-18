@@ -75,8 +75,13 @@ _CLAUDE_HERMETIC_VARS = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
     "CLAUDE_CODE_SUBAGENT_MODEL",
 )
 
@@ -120,9 +125,15 @@ def set_backend_env(backend: dict, model: str, pro_model: str = ""):
 
 def format_shell_command(cwd: str, cmd: list[str], unset_keys: list[str], set_env: dict[str, str]) -> str:
     """Render a shell command that reproduces the backend invocation."""
+    def render_env(key: str, value: str) -> str:
+        redacted_markers = ("TOKEN", "KEY", "SECRET", "PASSWORD")
+        if any(marker in key.upper() for marker in redacted_markers):
+            value = "<redacted>"
+        return f"{key}={shlex.quote(value)}"
+
     parts = [f"cd {shlex.quote(cwd)}", "&&", "env"]
     parts.extend(f"-u {shlex.quote(key)}" for key in unset_keys)
-    parts.extend(f"{key}={shlex.quote(value)}" for key, value in set_env.items())
+    parts.extend(render_env(key, value) for key, value in set_env.items())
     parts.extend(shlex.quote(arg) for arg in cmd)
     return " ".join(parts)
 

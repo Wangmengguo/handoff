@@ -160,20 +160,89 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# Cache of .env values keyed by the project cwd they were loaded from, so a
+# run with `--cwd /target` never reuses the startup directory's secrets and
+# vice versa.  None per-key means "no .env at that path" (negative cache).
+_DOTENV_CACHE: dict[str, dict[str, str] | None] = {}
 
 
-def _expand_env_vars(value):
+def _parse_dotenv_line(line: str) -> tuple[str, str] | None:
+    """Parse a minimal .env assignment: KEY=value or export KEY=value."""
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if stripped.startswith("export "):
+        stripped = stripped[len("export "):].lstrip()
+    if "=" not in stripped:
+        return None
+
+    key, raw_value = stripped.split("=", 1)
+    key = key.strip()
+    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+        return None
+
+    value = raw_value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1]
+    return key, value
+
+
+def _load_dotenv_values(cwd: str = "") -> dict[str, str]:
+    """Load optional dotenv values without mutating os.environ.
+
+    Two sources are layered (later wins): ``~/.handoff/.env`` (global) and
+    ``<cwd>/.env`` (project-local).  The project cwd is what the active command
+    resolved — for ``handoff run --cwd /target`` that is ``/target``, not the
+    directory handoff was launched from.  Real environment variables remain
+    the highest-precedence source (see _env_or_dotenv).
+
+    The cache is keyed by the resolved cwd so secrets from one project never
+    leak into another run.  A None entry is a negative cache (no .env there).
+    """
+    project_cwd = os.path.abspath(os.path.expanduser(cwd or os.getcwd()))
+    if project_cwd in _DOTENV_CACHE:
+        cached = _DOTENV_CACHE[project_cwd]
+        return cached if cached is not None else {}
+
+    values: dict[str, str] = {}
+    paths = [
+        os.path.join(user_config_dir(), ".env"),
+        os.path.join(project_cwd, ".env"),
+    ]
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                for line in f:
+                    parsed = _parse_dotenv_line(line)
+                    if parsed:
+                        key, value = parsed
+                        values[key] = value
+        except OSError:
+            continue
+
+    _DOTENV_CACHE[project_cwd] = values or None
+    return values
+
+
+def _env_or_dotenv(name: str, cwd: str = "") -> str:
+    return os.environ.get(name, _load_dotenv_values(cwd).get(name, ""))
+
+
+def _expand_env_vars(value, cwd: str = ""):
     """Recursively expand ${ENV_VAR} references in config string values.
 
-    Unset variables expand to the empty string (later caught by
+    Unset variables fall back to project-local .env values (resolved against
+    ``cwd``), then expand to the empty string (later caught by
     ensure_backend_token_ready when a real token is required).
     """
     if isinstance(value, str):
-        return _ENV_VAR_RE.sub(lambda m: os.environ.get(m.group(1), ""), value)
+        return _ENV_VAR_RE.sub(lambda m: _env_or_dotenv(m.group(1), cwd), value)
     if isinstance(value, dict):
-        return {k: _expand_env_vars(v) for k, v in value.items()}
+        return {k: _expand_env_vars(v, cwd) for k, v in value.items()}
     if isinstance(value, list):
-        return [_expand_env_vars(v) for v in value]
+        return [_expand_env_vars(v, cwd) for v in value]
     return value
 
 
@@ -252,8 +321,14 @@ class Config:
     mechanism fields for the backend's type with the user's backend fields.
     """
 
-    def __init__(self):
+    def __init__(self, cwd: str = ""):
         _ensure_user_config_exists()
+
+        # Project cwd used for ${ENV_VAR} expansion: project-local .env is read
+        # from this directory, not the directory handoff was launched from.
+        # Commands resolve --cwd before constructing the Config so a run like
+        # `handoff run --cwd /target` picks up /target's secrets.
+        self._project_cwd = cwd or ""
 
         # Mechanism layer — how each type is launched (NOT overridable).
         self._backend_types = _load_yaml(_BACKEND_TYPES_PATH)
@@ -330,7 +405,7 @@ class Config:
                 base = {}
             merged = _deep_merge(base, overrides)
             merged["type"] = btype
-            result[name] = _expand_env_vars(merged)
+            result[name] = _expand_env_vars(merged, self._project_cwd)
         return result
 
     def get_backend(self, name: str) -> Optional[dict]:

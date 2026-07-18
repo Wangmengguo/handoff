@@ -84,7 +84,7 @@ handoff resume [<run-id|seq>] [--pro] [--cwd <dir>] [(<input-file|-> | --text <p
 | 目标选择 | `--backend <name>`，省略用 `backends` 第一个条目 | 沿用原会话的 backend（session id 只对创建它的 CLI 有意义；显式指定不符会报错） |
 | prompt 来源 | 文件 / `-`（stdin、heredoc）/ `--text` | 同左；**无 prompt = 交互式重开**，后台调用必须带 prompt |
 | `--pro` | 用该 backend 的 `pro_model` | 不自动继承，需再次显式带上 |
-| 会话句柄 | 新 run_id（如 `hd-0611-03`） | 每轮分配新 run_id，但多轮续接始终用**第一次**的 run_id（session_id 稳定不变） |
+| 会话句柄 | 新 run_id（如 `0611-ds-03-fix-auth`） | 每轮分配新 run_id，但多轮续接始终用**第一次**的 run_id（session_id 稳定不变） |
 
 **输出协议**：启动后立即向 stdout 和 stderr 各打印一行 `RESULT=<结果文件路径>`。stderr 持续输出进度；stdout 在完成后打印最终结果正文。AI 调用者只关心 `RESULT=` 这一行——拿到路径后等通知、读 `.result.md`；面向用户回显时，home 下路径应缩写成 `~/.handoff/...`。
 
@@ -92,12 +92,14 @@ handoff resume [<run-id|seq>] [--pro] [--cwd <dir>] [(<input-file|-> | --text <p
 
 ### run id 编码
 
-run_id 格式：`hd-<MMDD>-<SEQ_CODE>`。
+run_id 格式：`<MMDD>-<BACKEND2>-<SEQ_CODE>-<slug>`（如 `0611-ds-03-fix-auth`）。
 
 | 部分 | 含义 |
 | --- | --- |
 | `MMDD` | 月日（如 `0611`） |
+| `BACKEND2` | backend 的 2 字符缩写：`deepseek`→`ds`、`codex`→`cx`，其余取名称前 2 字符；略 backend 时用 `xx` |
 | `SEQ_CODE` | 当日计数器：`01`–`99` → 1–99；`A0`–`ZZ` → 100–1035（每日上限 1035） |
+| `slug` | 由用户 slug 清洗得到的小写串（≤3 个以 `-` 分隔的词，空值回退 `task`） |
 
 旧 `ds-` 前缀的历史记录不会被重命名，按 seq / run_id 查找继续有效。
 
@@ -110,7 +112,7 @@ run_id 格式：`hd-<MMDD>-<SEQ_CODE>`。
 │   ├── handoff.db           # SQLite（runs 表 + run_counters 表）
 │   └── <run_id>-<uuid>.jsonl  # 每次运行的原始 JSONL 流
 └── tasks/
-    ├── <run_id>.prompt.txt  # 任务 prompt
+    ├── <run_id>.prompt.md  # 任务 prompt
     ├── <run_id>.out.txt     # 进度日志（stderr 流 + RESULT= 标记）
     └── <run_id>.result.md   # 最终结果
 ```

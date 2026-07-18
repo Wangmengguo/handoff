@@ -141,6 +141,11 @@ def cmd_resume(argv: list[str], config: Config):
         print(f"handoff resume: cwd not found: {cwd}", file=sys.stderr)
         sys.exit(2)
 
+    # The saved cwd is only available after the run lookup.  Rebind config so
+    # both interactive and non-interactive resumes expand project-local .env
+    # values relative to the directory where the original run was created.
+    config = Config(cwd=os.path.abspath(cwd))
+
     # A continuation must stay on the conversation's original backend — the
     # session id only means something to the CLI that created it.
     if backend_arg and saved_backend and backend_arg != saved_backend:

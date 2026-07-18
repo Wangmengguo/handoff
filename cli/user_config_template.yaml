@@ -12,7 +12,7 @@ backends:
   deepseek:
     type: claude
     model: deepseek-v4-flash
-    pro_model: "deepseek-v4-pro[1m]"
+    pro_model: deepseek-v4-pro
     env:
       ANTHROPIC_MODEL: "{model}"
 
@@ -23,13 +23,40 @@ backends:
 
       ANTHROPIC_BASE_URL: https://api.deepseek.com/anthropic
       ANTHROPIC_AUTH_TOKEN: "${DEEPSEEK_API_KEY}"   # 或直接写 sk-...
+      CLAUDE_CONFIG_DIR: "{home}/.handoff/claude-deepseek"
+      CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
 
   opus:            
     type: claude
-    model: sonnet
-    pro_model: opus #you can change to Fable 5
+    model: opus
+    pro_model: opus
     env:
       ANTHROPIC_MODEL: "{model}"
+      CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
+
+  fable:
+    type: claude
+    model: fable
+    pro_model: fable
+    env:
+      ANTHROPIC_MODEL: "{model}"
+      CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
+
+  sonnet:
+    type: claude
+    model: sonnet
+    pro_model: sonnet
+    env:
+      ANTHROPIC_MODEL: "{model}"
+      CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
+
+  haiku:
+    type: claude
+    model: haiku
+    pro_model: haiku
+    env:
+      ANTHROPIC_MODEL: "{model}"
+      CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
 
   codex:            
     type: codex

@@ -82,6 +82,11 @@ def cmd_open(argv: list[str], config: Config):
         print(f"handoff open: cwd not found: {cwd}", file=sys.stderr)
         sys.exit(2)
 
+    # Without an explicit --cwd, the run's saved directory is only known after
+    # the database lookup.  Rebind configuration here so project-local .env
+    # expansion always follows the directory the resumed process will use.
+    config = Config(cwd=os.path.abspath(cwd))
+
     if backend_arg and saved_backend and backend_arg != saved_backend:
         conn.close()
         print(

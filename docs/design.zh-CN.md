@@ -33,20 +33,20 @@ subagent 的完整指令见 `cli/skills/handoff-ds.toml`。
 handoff 与 AI 调用者之间的交互只靠一行文本：
 
 ```
-RESULT=~/.handoff/tasks/hd-0611-03.result.md
+RESULT=~/.handoff/tasks/0611-ds-03-fix-auth.result.md
 ```
 
 这行同时编码了两条信息：
 
 1. **结果文件路径**——完成后读它就拿到最终结论
-2. **run_id**（`hd-0611-03`）——文件名主干去掉 `.result.md` 就是 run_id，它是续接的稳定句柄
+2. **run_id**（`0611-ds-03-fix-auth`）——文件名主干去掉 `.result.md` 就是 run_id，它是续接的稳定句柄
 
 协议约定：
 - `RESULT=` 在任务启动时**立刻**打印到 stdout 和 stderr——调用者不等任务完成就能拿到路径
 - stderr 持续输出进度（带时间戳），供人工观看或诊断
 - stdout 在任务完成后打印最终结果正文（普通 shell 用户直接看到结果；AI 调用者应忽略 stdout 正文，只读 `.result.md`）
 - 进度同时落盘到 `.out.txt`（与 `RESULT=` 路径同名，后缀换 `.out.txt`）
-- 输入落盘到 `.prompt.txt`
+- 输入落盘到 `.prompt.md`
 
 这个极简协议让 handoff 能对接任何能执行 shell 命令的 AI 平台——skill 或 subagent 只需捕获 `RESULT=` 一行，其余全部交给文件系统。
 
