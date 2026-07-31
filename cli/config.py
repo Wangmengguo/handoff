@@ -75,8 +75,9 @@ def write_tui_theme(theme: str) -> None:
     """
     path = _tui_state_path()
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        from .core import open_private_text
+
+        with open_private_text(path, "w") as f:
             json.dump({"theme": theme}, f)
     except OSError:
         pass
@@ -125,10 +126,11 @@ def write_default_user_config() -> bool:
         return False
 
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        from .core import open_private_text
+
         with open(_USER_CONFIG_TEMPLATE_PATH, "r", encoding="utf-8") as src:
             content = src.read()
-        with open(path, "w", encoding="utf-8") as dst:
+        with open_private_text(path, "w") as dst:
             dst.write(content)
         return True
     except OSError as e:
@@ -366,11 +368,25 @@ class Config:
 
     @property
     def system_prompt(self) -> str:
-        """User's system_prompt if set, otherwise the built-in default."""
+        """User's global system_prompt if set, otherwise the built-in default."""
         user_sp = self._user.get("system_prompt")
-        if user_sp is not None:
-            return user_sp
-        return self._backend_types.get("system_prompt", "")
+        return user_sp if user_sp is not None else self._backend_types.get("system_prompt", "")
+
+    def backend_system_prompt(self, backend_name: str) -> str:
+        """Return the global prompt with this backend's optional suffix."""
+        base = self.system_prompt
+
+        backend = self._user.get("backends", {}).get(backend_name, {})
+        extra = backend.get("system_prompt") if isinstance(backend, dict) else None
+        if extra is None or extra == "":
+            return base
+        if not isinstance(extra, str):
+            print(
+                f"handoff: backend '{backend_name}' system_prompt must be a string",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        return f"{base}\n\n{extra}" if base else extra
 
     @property
     def type_defaults(self) -> dict:
@@ -413,6 +429,14 @@ class Config:
         backends = self.backends  # already merged with type mechanism
         return copy.deepcopy(backends.get(name))
 
+    def backend_run_id_code(self, name: str) -> str:
+        """Return a configured stable two-letter code, or the legacy fallback."""
+        from .core import backend_abbrev
+
+        backend = self._user.get("backends", {}).get(name, {})
+        configured = backend.get("run_id_code", "") if isinstance(backend, dict) else ""
+        return backend_abbrev(name, configured)
+
     def get_config_paths(self) -> list[str]:
         """Return paths of all config source files (for mtime checks)."""
         paths = [_BACKEND_TYPES_PATH]
@@ -451,6 +475,7 @@ class Config:
         types = self._backend_types.get("types", {})
         known_types = list(types.keys()) if isinstance(types, dict) else []
 
+        run_id_codes: dict[str, str] = {}
         for name, overrides in backends.items():
             if not isinstance(overrides, dict):
                 continue  # reported when resolving
@@ -469,3 +494,22 @@ class Config:
                     file=sys.stderr,
                 )
                 sys.exit(1)
+            code = overrides.get("run_id_code", "")
+            if code and (not isinstance(code, str) or not re.fullmatch(r"[a-z]{2}", code)):
+                print(
+                    f"handoff: backend '{name}' run_id_code must be exactly two lowercase letters",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            from .core import backend_abbrev
+
+            resolved_code = backend_abbrev(name, code)
+            previous = run_id_codes.get(resolved_code)
+            if previous:
+                print(
+                    f"handoff: backends '{previous}' and '{name}' share run_id_code "
+                    f"'{resolved_code}'; set unique run_id_code values in config.yaml",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            run_id_codes[resolved_code] = name

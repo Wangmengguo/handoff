@@ -7,8 +7,8 @@ import sys
 import datetime
 
 from ..core import (
-    get_db, create_run, task_paths, UUID_RE,
-    TASKS_DIR, parse_new_run_id, backend_abbrev,
+    get_db, create_run, task_paths, open_private_text, UUID_RE,
+    TASKS_DIR, parse_new_run_id,
 )
 from ..backend import (
     set_backend_env,
@@ -18,6 +18,7 @@ from ..backend import (
     format_shell_command,
     resolved_backend_env,
     resolve_backend_model,
+    resolve_backend_reasoning_effort,
     wrap_with_pty,
 )
 from ..stream import execute_run
@@ -40,11 +41,28 @@ def _is_adopted_path(input_src: str) -> bool:
     return parse_new_run_id(stem) is not None
 
 
+def _with_codex_bypass(args: list[str], backend_kind: str) -> list[str]:
+    """Add Codex's non-interactive bypass flag immediately after its subcommand."""
+    if backend_kind != "codex":
+        return args
+
+    args = list(args)
+    try:
+        insert_at = args.index("exec") + 1
+    except ValueError:
+        return args
+    if insert_at < len(args) and args[insert_at] == "resume":
+        insert_at += 1
+    args.insert(insert_at, "--dangerously-bypass-approvals-and-sandbox")
+    return args
+
+
 def cmd_run(argv: list[str], config: Config):
-    """handoff run [--backend <name>] [--cwd <dir>] [--slug <slug>] [--pro] [--verbose] (<input-file|-> | --text <prompt...>)."""
-    # Pre-scan --verbose so it works regardless of position (e.g. after --text).
+    """handoff run [--backend <name>] [--cwd <dir>] [--slug <slug>] [--pro] [--verbose] [--dry-run] (<input-file|-> | --text <prompt...>)."""
+    # Pre-scan flags that should work regardless of position (e.g. after --text).
     verbose = "--verbose" in argv
-    filtered = [a for a in argv if a != "--verbose"]
+    dry_run = "--dry-run" in argv
+    filtered = [a for a in argv if a not in ("--verbose", "--dry-run")]
 
     pro = False
     cwd = ""
@@ -158,7 +176,7 @@ def cmd_run(argv: list[str], config: Config):
 
             # Validate backend2 consistency.
             backend_name_candidate = backend_arg or config.default_backend
-            expected_b2 = backend_abbrev(backend_name_candidate)
+            expected_b2 = config.backend_run_id_code(backend_name_candidate)
             if file_b2 != expected_b2:
                 print(
                     f"handoff run: adopted file has backend '{file_b2}' but "
@@ -182,7 +200,17 @@ def cmd_run(argv: list[str], config: Config):
 
     backend_name = backend_arg or config.default_backend
 
-    _execute(cwd, prompt_text, backend_name, pro, config, slug=slug, adopted_run_id=adopted_run_id, verbose=verbose)
+    _execute(
+        cwd,
+        prompt_text,
+        backend_name,
+        pro,
+        config,
+        slug=slug,
+        adopted_run_id=adopted_run_id,
+        verbose=verbose,
+        dry_run=dry_run,
+    )
 
 
 def _execute(
@@ -195,6 +223,7 @@ def _execute(
     slug: str = "task",
     adopted_run_id: str | None = None,
     verbose: bool = False,
+    dry_run: bool = False,
 ):
     """Shared execution path for file, stdin, and --text run modes.
 
@@ -218,6 +247,58 @@ def _execute(
 
     ensure_backend_token_ready(backend_name, backend_cfg, config.user_config_path)
 
+    # Resolve all fail-fast backend data before allocating a DB row. Otherwise a
+    # configuration error can leave a run permanently recorded as "running"
+    # even though no subprocess was ever started.
+    model = resolve_backend_model(backend_cfg, pro)
+    if not model:
+        print(
+            f"handoff: backend '{backend_name}' resolves no model. "
+            f"Set backends.{backend_name}.model in {config.user_config_path} "
+            f"(pre-0.3 configs carried this in the now-removed top-level default_model).",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    backend_cfg["_resolved_model"] = model
+    backend_cfg["_system_prompt"] = config.backend_system_prompt(backend_name)
+    model_reasoning_effort = resolve_backend_reasoning_effort(backend_cfg, pro)
+    backend_cfg["_resolved_model_reasoning_effort"] = model_reasoning_effort
+    btype = backend_type(backend_cfg)
+
+    if dry_run:
+        session_id = (
+            resume_session_id
+            if resume_session_id
+            else "00000000-0000-0000-0000-000000000000"
+            if btype == "claude"
+            else None
+        )
+        backend_cmd = build_args(
+            backend_cfg,
+            prompt_text,
+            session_id,
+            model=model,
+            pro_model=backend_cfg.get("pro_model", ""),
+            model_reasoning_effort=model_reasoning_effort,
+            resume=bool(resume_session_id),
+            cwd=cwd,
+        )
+        backend_cmd = _with_codex_bypass(backend_cmd, btype)
+        cmd = wrap_with_pty(backend_cfg, backend_cmd)
+        unset_keys, set_env = resolved_backend_env(
+            backend_cfg, model, backend_cfg.get("pro_model", "")
+        )
+
+        print("DRY_RUN=1")
+        print(f"BACKEND={backend_name}")
+        print(f"TYPE={btype}")
+        print(f"MODEL={model}")
+        print(f"PRO={'true' if pro else 'false'}")
+        print(f"CWD={cwd}")
+        print(f"SESSION={session_id or 'pending'}")
+        print(f"CMD: {format_shell_command(cwd, cmd, unset_keys, set_env)}")
+        return
+
     conn = get_db()
 
     # Check for duplicate dispatch when adopting a pre-allocated run_id.
@@ -236,6 +317,7 @@ def _execute(
 
     run_id, uid, jsonl_path = create_run(
         conn, cwd, prompt_text, backend_name,
+        backend_code=config.backend_run_id_code(backend_name),
         session_id=resume_session_id,
         slug=slug,
         run_id_override=adopted_run_id,
@@ -247,25 +329,12 @@ def _execute(
 
     # Write prompt file only when not adopting (adopted file is already in place).
     if not adopted_run_id:
-        with open(prompt_path, "w", encoding="utf-8") as pf:
+        with open_private_text(prompt_path, "w") as pf:
             pf.write(prompt_text)
 
-    # Resolve model
-    model = resolve_backend_model(backend_cfg, pro)
-    if not model:
-        print(
-            f"handoff: backend '{backend_name}' resolves no model. "
-            f"Set backends.{backend_name}.model in {config.user_config_path} "
-            f"(pre-0.3 configs carried this in the now-removed top-level default_model).",
-            file=sys.stderr,
-        )
-        sys.exit(2)
-    backend_cfg["_resolved_model"] = model
-    backend_cfg["_system_prompt"] = config.system_prompt
     update_runtime_info(conn, uid, model=model, pro=pro)
     conn.commit()
 
-    btype = backend_type(backend_cfg)
     set_backend_env(backend_cfg, model, backend_cfg.get("pro_model", ""))
     if resume_session_id:
         session_id = resume_session_id
@@ -287,9 +356,11 @@ def _execute(
         backend_cfg, prompt_text, session_id,
         model=model,
         pro_model=backend_cfg.get("pro_model", ""),
+        model_reasoning_effort=model_reasoning_effort,
         resume=bool(resume_session_id),
         cwd=cwd,
     )
+    backend_cmd = _with_codex_bypass(backend_cmd, btype)
     cmd = wrap_with_pty(backend_cfg, backend_cmd)
 
     if verbose:

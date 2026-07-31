@@ -20,20 +20,20 @@ No tool-switching, no lost context.
 If you use more than one coding agent, these will sound familiar:
 
 - 💸 **"Claude / Codex: the $20 plan never lasts. The $100 plan costs too much."**<br>
-  — Just say: *"Give this task to `/handoff-ds`."* DeepSeek does the work fast and cheap. Save your expensive quota for decisions.
+  — Just say: *"Use handoff to give this task to DeepSeek."* DeepSeek does the work fast and cheap. Save your expensive quota for decisions.
 - 🤔 **"DeepSeek is stuck. I want a second opinion from Codex."**<br>
-  — Just say: *"Ask `/handoff-codex` what it thinks."* No new terminal. No re-explaining. The answer comes back to your current session.
-- 🔁 **"`/handoff-ds` finished that task. Now I have a follow-up task for it."**<br>
-  — Just say: *"Resume the last `/handoff-ds` session, then do X."* It just sends one more message in the old conversation — all the old context is still there.
+  — Just say: *"Use handoff to ask Codex what it thinks."* No new terminal. No re-explaining. The answer comes back to your current session.
+- 🔁 **"The handoff task finished. Now I have a follow-up."**<br>
+  — Just say: *"Resume the last DeepSeek handoff session, then do X."* It sends one more message in the old conversation, preserving its context.
 
 
-**The math is simple:** DeepSeek V4 is as capable as Sonnet, and on [OpenCode Go](https://opencode.ai/go?ref=D5926WCTD8) the same money buys **18× the work**:
+**The math is simple:** DeepSeek V4 is as capable as Sonnet, and on [OpenCode Go](https://opencode.ai/go?ref=JC54498ZNF) the same money buys **18× the work**:
 
 | Option | Relative cost for the same work |
 | --- | --- |
 | Claude Sonnet (subscription) | 1× (baseline) |
 | DeepSeek official API | **1/3** |
-| [OpenCode Go](https://opencode.ai/go?ref=D5926WCTD8) (includes DeepSeek V4) | **1/18** |
+| [OpenCode Go](https://opencode.ai/go?ref=JC54498ZNF) (includes DeepSeek V4) | **1/18** |
 
 So: **only pay for the SOTA model** (Opus / GPT-5.5) — use it to plan and review. Everything else goes to DeepSeek. With handoff, **$20 Claude Code (plan + dispatch) + $5 OpenCode Go (execution) ≈ the work of a $200 Claude Code Max.**
 
@@ -45,7 +45,7 @@ So: **only pay for the SOTA model** (Opus / GPT-5.5) — use it to plan and revi
 
 ```bash
 uv tool install handoff-cli
-handoff init        # creates the config, links skill / agent files
+handoff init        # creates config and installs the generic skills/runner
 uv tool upgrade handoff-cli   # update to the latest version
 ```
 
@@ -53,7 +53,7 @@ uv tool upgrade handoff-cli   # update to the latest version
 
 The `opus` and `codex` backends reuse your existing Claude Code / Codex logins — zero config. **Only DeepSeek needs a token.**
 
-For DeepSeek, we recommend the [OpenCode Go plan](https://opencode.ai/go?ref=D5926WCTD8) (lowest cost, includes DeepSeek V4). Once you have a key, edit `~/.handoff/config.yaml` and change just the `ANTHROPIC_AUTH_TOKEN` line:
+For DeepSeek, we recommend the [OpenCode Go plan](https://opencode.ai/go?ref=JC54498ZNF) (lowest cost, includes DeepSeek V4). Once you have a key, edit `~/.handoff/config.yaml` and change just the `ANTHROPIC_AUTH_TOKEN` line:
 
 > ⚠️ **OpenCode Go users**: you need a local proxy to use OpenCode Go with Claude Code. See **[routatic/proxy](https://github.com/routatic/proxy)**.
 
@@ -83,20 +83,17 @@ backends:
 
 Go back to Claude Code and say:
 
-> Make a plan, then hand it to `/handoff-ds`.
+> Make a plan, then use handoff to give it to DeepSeek.
 
 The task runs in the background; your session is never blocked. When it finishes, the agent reads the result and reports back.
 
 ### 4. Who you can hand work off to
 
-| What you say | From | Hands off to | Best for |
-| --- | --- | --- | --- |
-| `/handoff-ds` | Claude Code | DeepSeek V4 | Execution work: writing code, running tests, refactors, bulk edits |
-| `handoff-ds` (subagent) | Codex | DeepSeek V4 | Same as above — use this when you're inside Codex |
-| `/handoff-codex` | Claude Code | Codex (GPT-5.5) | Heavy reasoning, second opinions, hard bugs |
-| `/handoff-opus` | codex/deepseek | Claude Opus | Decisions that deserve the top model |
-
-> Codex has no slash commands — from Codex you invoke the subagent of the same name instead: say "have `handoff-ds` execute the task above."
+Claude Code and Codex each install one generic `handoff` skill. Name the desired
+target directly, such as “use handoff with DeepSeek”, “use the codex backend for
+a second opinion”, or “handoff to Opus”. An explicit backend, model, or pro tier
+is binding; autonomous fallback is allowed only when no target was specified or
+the user explicitly permits it.
 
 ### 5. Watch progress / browse history
 
@@ -217,4 +214,4 @@ The env block is entirely yours — every key=value you set is exported before t
 
 - **[CLI reference (Chinese) →](docs/cli-reference.zh-CN.md)** — full usage of `run` / `resume` / `list` / `tail` / `env` / `init`, run-id encoding, on-disk file layout.
 - **[Configuration (Chinese) →](docs/configuration.zh-CN.md)** — mechanism vs data layers, env block, `${ENV}` interpolation, include, custom backends.
-- **[Design notes (Chinese) →](docs/design.zh-CN.md)** — why Claude Code uses background shells while Codex uses a subagent; the RESULT= protocol.
+- **[Design notes (Chinese) →](docs/design.zh-CN.md)** — skill installation, execution strategy, and the RESULT= protocol.

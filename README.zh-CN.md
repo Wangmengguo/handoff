@@ -22,11 +22,11 @@
 如果你同时用着几家 coding agent，这些场景你一定眼熟：
 
 - 💸 **「Claude / Codex 订阅：$20 的量太少不经用，$100 的又太贵用不起」**<br>
-  — 只需一句：*「把这个任务交给 `/handoff-ds` 做」*。执行性工作 DeepSeek 干得又快又便宜，旗舰额度留给决策。
+  — 只需一句：*「用 handoff 交给 DeepSeek 做」*。执行性工作 DeepSeek 干得又快又便宜，旗舰额度留给决策。
 - 🤔 **「DeepSeek 干活时卡住了，想听听 Codex 的意见」**<br>
-  — 只需一句：*「问问 `/handoff-codex` 的意见」*。不用开新终端、复述半天背景，答案带回当前会话。
+  — 只需一句：*「用 handoff 问问 Codex 的意见」*。不用开新终端、复述半天背景，答案带回当前会话。
 - 🔁 **「想接着上次派出去的活儿继续」**<br>
-  — 只需一句：*「接着刚才那个 `/handoff-ds` 的会话继续」*。之前改过的文件、读过的代码、得出的结论全都还在。
+  — 只需一句：*「用 handoff 接着刚才的 DeepSeek 会话继续」*。之前改过的文件、读过的代码、得出的结论全都还在。
 - 🔄 **「想换个模型干活，就得重开会话、重述一遍背景」**<br>
   — 不用换。你始终留在熟悉的会话里，handoff 在中间转交任务、拿回结果。
 
@@ -36,7 +36,7 @@
 | --- | --- |
 | Claude Sonnet | 1×（基准） |
 | DeepSeek 官方 API | **1/3** |
-| [OpenCode Go](https://opencode.ai/go?ref=D5926WCTD8)（含 DeepSeek V4） | **1/18** |
+| [OpenCode Go](https://opencode.ai/go?ref=JC54498ZNF)（含 DeepSeek V4） | **1/18** |
 
 旗舰模型负责沟通、拆解、验收；执行全部 handoff 出去——**$20 的订阅指挥 $5 的算力，干出 ~$200 的活**。这就是 handoff 的全部用法：在你的 agent 会话里说一句话。
 
@@ -46,7 +46,7 @@
 
 ```bash
 uv tool install handoff-cli
-handoff init        # 初始化配置，链接 skill / agent 文件
+handoff init        # 初始化配置并安装通用 skill/runner
 uv tool upgrade handoff-cli   # 更新到最新版
 ```
 
@@ -54,7 +54,7 @@ uv tool upgrade handoff-cli   # 更新到最新版
 
 opus / codex 走你本机的 claude / codex 登录态，零配置；**只有 DeepSeek 需要填一个 token**。
 
-DeepSeek 算力推荐走 [OpenCode Go 套餐](https://opencode.ai/go?ref=D5926WCTD8)（单价最低，含 DeepSeek V4）。拿到 key 后，编辑 `~/.handoff/config.yaml`，只改 `ANTHROPIC_AUTH_TOKEN` 这一行：
+DeepSeek 算力推荐走 [OpenCode Go 套餐](https://opencode.ai/go?ref=JC54498ZNF)（单价最低，含 DeepSeek V4）。拿到 key 后，编辑 `~/.handoff/config.yaml`，只改 `ANTHROPIC_AUTH_TOKEN` 这一行：
 
 > ⚠️ **OpenCode Go 用户**：需要先搭一个本地代理才能配合 Claude Code 使用。详见 **[routatic/proxy](https://github.com/routatic/proxy)**。
 
@@ -82,20 +82,16 @@ backends:
 
 回到 Claude Code，对它说：
 
-> 制定计划，交给 `/handoff-ds` 执行。
+> 制定计划，用 handoff 交给 DeepSeek 执行。
 
 任务进入后台执行，不阻塞你的会话；完成后 agent 自动读取结果、向你汇报。
 
 ### 4. 能派给谁
 
-| 你怎么说 | 从 | 派给 | 适合 |
-| --- | --- | --- | --- |
-| `/handoff-ds` | Claude Code | DeepSeek V4 | 写代码、跑测试、重构、批量修改等执行性工作 |
-| `handoff-ds`（subagent） | Codex | DeepSeek V4 | 同上——你人在 Codex 里时走这条 |
-| `/handoff-codex` | Claude Code | Codex (GPT-5.5) | 复杂推理、第二意见、疑难调试 |
-| `/handoff-opus` | Claude Code | Claude Opus | 需要顶级模型出马的关键决策 |
-
-> Codex 里没有 slash 命令，所以那行是同名 subagent：说「让 `handoff-ds` 执行上述任务」即可。
+Claude Code 和 Codex 都只安装一个通用 `handoff` skill。直接说出目标即可，例如
+「用 handoff 交给 DeepSeek」「用 handoff 的 codex backend 给第二意见」或
+「用 handoff 交给 Opus」。用户明确指定的 backend、模型和 pro 层级不会被自动替换；
+只有未指定目标或明确允许容缺时，调度者才会自主选择。
 
 ### 5. 盯进度 / 看历史
 
@@ -207,4 +203,4 @@ env 块完全由你定义——你设的每个 key=value 都会在拉起 CLI 前
 
 - **[命令参考 →](docs/cli-reference.zh-CN.md)** — `run` / `resume` / `list` / `tail` / `env` / `init` 全部用法，run id 编码与落盘文件布局。
 - **[配置文档 →](docs/configuration.zh-CN.md)** — 机制与数据两层、env 块、`${ENV}` 插值、include、自定义后端。
-- **[设计说明 →](docs/design.zh-CN.md)** — 为什么 Claude Code 用后台 shell、Codex 用 subagent；RESULT= 协议细节。
+- **[设计说明 →](docs/design.zh-CN.md)** — skill 安装、执行策略与 RESULT= 协议细节。

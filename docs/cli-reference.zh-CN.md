@@ -7,7 +7,7 @@
 | 使用者 | 命令 | 用途 |
 | --- | --- | --- |
 | **你** | `list`/`ls` / `open` / `tail` / `env` / `init` | 看任务列表、重开会话、盯进度、查路径、初始化 |
-| **AI**（skill / subagent） | `run` / `resume` | 派发新任务、续接已有会话 |
+| **AI**（skill） | `run` / `resume` | 派发新任务、续接已有会话 |
 
 ## 给你用的命令
 
@@ -39,10 +39,19 @@ handoff ls [--uuid] [--cwd]
 ### open — 重开历史会话
 
 ```bash
-handoff open [<run-id|seq>] [--pro] [--cwd <dir>] [--verbose]
+handoff open [<run-id|seq>] [--backend <name>] [--session-id <id>] [--pro] [--cwd <dir>] [--verbose]
 ```
 
 省略参数时打开最近一次 run；传入 seq 或 run_id 时打开指定会话。`--verbose` 会在进入交互式 CLI 前打印完整启动命令。
+
+也可以直接打开一个尚未纳入 handoff 管理的原生会话。此时三个目标参数都必须显式提供：
+
+```bash
+handoff open --backend opus --session-id <session-id> --cwd <cwd>
+handoff open --backend codex --session-id <session-id> --cwd <cwd>
+```
+
+`open` 只执行交互式 `claude --resume` / `codex resume`，不会创建新的 run 记录。
 
 ### tail — 实时跟踪输出
 
@@ -55,36 +64,52 @@ handoff tail [<run-id|seq>]
 ### init — 初始化配置
 
 ```bash
-handoff init [-y|--yes]
+handoff init [-y|--yes] [--force]
+handoff integrations [status|install|repair|uninstall] [--force]
+handoff protocol-version
 ```
 
-创建 `~/.handoff/config.yaml`（完整模板，填 token 即用），并链接 skill / agent 文件：
+创建 `~/.handoff/config.yaml`（仅在不存在时），并安装三个受管集成：
 
-| 目标路径 | skill |
-| --- | --- |
-| `~/.claude/skills/handoff-ds/SKILL.md` | `/handoff-ds` |
-| `~/.claude/skills/handoff-codex/SKILL.md` | `/handoff-codex` |
-| `~/.claude/skills/handoff-opus/SKILL.md` | `/handoff-opus` |
-| `~/.codex/agents/handoff-ds.toml` | `handoff-ds` subagent |
+| 宿主 | 目标路径 | 作用 |
+| --- | --- | --- |
+| Claude Code | `~/.claude/skills/handoff/SKILL.md` | 后台 shell 宿主适配 |
+| Codex | `~/.codex/skills/handoff/SKILL.md` | 强制调用 runner 的宿主适配 |
+| Codex | `~/.codex/agents/handoff-runner.toml` | 零上下文执行与等待 |
+
+安装状态记录在 `~/.handoff/integrations.json`。默认不覆盖无法确认所有权的文件；
+`--force` 会先生成 `.handoff.bak` 再替换。只会精确退役旧版
+`~/.codex/agents/handoff-ds.toml`，不会按通配符处理用户自己的 agent。
+`handoff protocol-version` 输出 CLI/skill/runner 共享的整数协议版本；安装器拒绝修改
+更高、损坏或不兼容版本的 manifest。
 
 `-y` / `--yes` 跳过交互确认。已存在的 config.yaml 不会被覆盖。
 
 ## AI 调用的命令
 
-你通常不直接敲这两个命令——skill / subagent 替你调用。这里只记录接口约定。
+你通常不直接敲这两个命令——skill 替你调用。这里只记录接口约定。
 
 ```bash
 handoff run    [--backend <name>] [--cwd <dir>] [--pro] (<input-file|-> | --text <prompt...>)
-handoff resume [<run-id|seq>] [--pro] [--cwd <dir>] [(<input-file|-> | --text <prompt...>)]
+handoff resume [<run-id|seq>] [--backend <name>] [--session-id <id>] [--pro] [--cwd <dir>] (<input-file|-> | --text <prompt...>)
 ```
 
 | | run | resume |
 | --- | --- | --- |
-| 作用 | 开新会话派发任务 | 把任务派进**已有会话**（上下文全保留），或无 prompt 时交互式重开 |
+| 作用 | 开新会话派发任务 | 把任务派进**已有会话**（上下文全保留） |
 | 目标选择 | `--backend <name>`，省略用 `backends` 第一个条目 | 沿用原会话的 backend（session id 只对创建它的 CLI 有意义；显式指定不符会报错） |
-| prompt 来源 | 文件 / `-`（stdin、heredoc）/ `--text` | 同左；**无 prompt = 交互式重开**，后台调用必须带 prompt |
-| `--pro` | 用该 backend 的 `pro_model` | 不自动继承，需再次显式带上 |
-| 会话句柄 | 新 run_id（如 `0611-ds-03-fix-auth`） | 每轮分配新 run_id，但多轮续接始终用**第一次**的 run_id（session_id 稳定不变） |
+| prompt 来源 | 文件 / `-`（stdin、heredoc）/ `--text` | 同左；prompt 必填，无 prompt 请使用 `handoff open` |
+| `--pro` | 用该 backend 的 `pro_model` | 数据库目标自动继承原 run；外部 session 可显式指定 |
+| 会话句柄 | 新 run_id（如 `0611-ds-03-fix-auth`） | 每轮分配新 run_id，但底层 session_id 始终不变；后续可用任一同会话 run 定位 |
+
+恢复一个从未写入 `handoff.db` 的原生会话时，显式传入 backend、session id 和 cwd：
+
+```bash
+handoff resume --backend opus --session-id <session-id> --cwd <cwd> --text "继续处理"
+handoff resume --backend codex --session-id <session-id> --cwd <cwd> --text "继续处理"
+```
+
+此模式不查询原会话的数据库记录，而是直接用三个参数定位会话；续接本身仍走与 `handoff run` 相同的落库、JSONL、结果提取和状态管线，并从这一轮开始出现在 `handoff list`。这里的 `--backend` 是 `~/.handoff/config.yaml` 中的 backend 名称，而不是抽象的 backend type。
 
 **输出协议**：启动后立即向 stdout 和 stderr 各打印一行 `RESULT=<结果文件路径>`。stderr 持续输出进度；stdout 在完成后打印最终结果正文。AI 调用者只关心 `RESULT=` 这一行——拿到路径后等通知、读 `.result.md`；面向用户回显时，home 下路径应缩写成 `~/.handoff/...`。
 
@@ -123,5 +148,7 @@ run_id 格式：`<MMDD>-<BACKEND2>-<SEQ_CODE>-<slug>`（如 `0611-ds-03-fix-auth
 | --- | --- |
 | `running` | 正在执行 |
 | `success` | 成功完成，`.result.md` 已写入 |
-| `error` | 执行失败（backend 报错或未产出有效结果） |
+| `error` | 执行失败、未产出有效结果，或受管进程已经不存在 |
 | `interrupted` | 被 `Ctrl-C` 中断 |
+
+TUI 挂载 3 秒后首次核对所有 `running` 记录，之后复用每 5 秒一次的正常刷新。进程组不存在或 PID 已被另一个启动时间不同的进程复用时，状态直接转为 `error`，`runtime_info.error_reason` 记为 `process_missing`，INFO 列显示 `proc-lost`。

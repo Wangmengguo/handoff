@@ -4,29 +4,23 @@
 
 本文档解释 handoff 的几个关键设计决策。
 
-## 为什么 Claude Code 用后台 shell、Codex 用 subagent
+## 为什么是一个通用 skill、两个宿主适配
 
-在 Claude Code 和 Codex 里 handoff 任务的机制不同，各有原因：
+Backend 是配置数据，不应为每个模型复制一份 skill。`handoff init` 因此只安装一个
+通用 `handoff` 入口，但 Claude Code 与 Codex 的等待机制不同，需要各自的宿主正文：
 
-**Claude Code — 后台 shell（`/handoff-ds` 等 skill）**
+| 宿主 | 派发与等待 |
+| --- | --- |
+| Claude Code | 后台 shell；依赖宿主完成通知，不主动轮询 |
+| Codex | 主会话创建 prompt；零上下文 `handoff-runner` 前台等待并只返回 `RESULT=` |
 
-Claude Code 对后台 shell 支持极好：
-- 能以**通知**方式感知任务完成——不需要轮询
-- 展开后台 shell 就能看到实时进度（stderr），走 shell view，**不烧主会话上下文**
-- 主 session 全程不阻塞、几乎不耗 token
+两端共享 `handoff new`、`run`、`resume`、run ID 与结果文件协议。用户明确指定的
+backend、模型或 pro 层级具有最高优先级；只有未指定目标或明确允许容缺时，宿主才可
+按自己的路由策略选择替代。
 
-所以直接把 `handoff run` 跑在后台 shell 是最优解。
-
-**Codex — subagent（`handoff-ds` subagent）**
-
-Codex 不支持通知，只能轮询。每轮询一次就消耗一次主 session 的 cache read，对动辄 5~20 分钟的任务会烧掉大量 token。但 Codex 能感知 **subagent 的完成事件**——
-
-所以改用一个廉价的 `gpt-5.4-mini` low-effort subagent，**阻塞式**调用 `handoff run --backend deepseek <PROMPT_FILE> >/dev/null`：
-- stderr 持续输出进度，防止 subagent 长时间静默超时
-- stdout 的最终正文被丢弃（`>/dev/null`）
-- 结束后只把一行 `RESULT=` 路径带回主 session
-
-subagent 的完整指令见 `cli/skills/handoff-ds.toml`。
+安装器使用 `~/.handoff/integrations.json` 记录受管文件与内容摘要。升级只覆盖未被
+用户修改的受管副本；未知文件默认产生冲突，`--force` 也会先备份。这样既能随 CLI
+版本更新协议，又不会用 `handoff-*` 通配符误删自定义 agent。
 
 ## RESULT= 协议
 
@@ -48,7 +42,7 @@ RESULT=~/.handoff/tasks/0611-ds-03-fix-auth.result.md
 - 进度同时落盘到 `.out.txt`（与 `RESULT=` 路径同名，后缀换 `.out.txt`）
 - 输入落盘到 `.prompt.md`
 
-这个极简协议让 handoff 能对接任何能执行 shell 命令的 AI 平台——skill 或 subagent 只需捕获 `RESULT=` 一行，其余全部交给文件系统。
+这个极简协议让 handoff 能对接任何能执行 shell 命令的 AI 平台——skill 只需确定结果路径，其余全部交给文件系统。
 
 ## codex 集成
 

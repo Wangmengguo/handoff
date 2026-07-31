@@ -1,6 +1,6 @@
 [project]
 name = "handoff-cli"
-version = "0.3.9"
+version = "4.0.1"
 description = "Multi coding-agent task dispatcher — a CLI proxy for claude that sends coding tasks to configurable AI backends"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -22,4 +22,4 @@ packages = ["cli"]
 # Explicitly include data files that live inside the cli/ package directory.
 # hatchling auto-includes all files under packages, but we list these for clarity.
 # cli/backend_types.yaml and cli/user_config_template.yaml must be in the wheel.
-# cli/skills/ contains 3 SKILL.md files + 1 Codex agent toml, auto-included by hatchling.
+# cli/integrations/ contains the managed Claude/Codex skills and runner.

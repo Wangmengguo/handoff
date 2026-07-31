@@ -10,6 +10,7 @@
 
 backends:
   deepseek:
+    run_id_code: ds
     type: claude
     model: deepseek-v4-flash
     pro_model: deepseek-v4-pro
@@ -27,6 +28,7 @@ backends:
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
 
   opus:            
+    run_id_code: op
     type: claude
     model: opus
     pro_model: opus
@@ -35,6 +37,7 @@ backends:
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
 
   fable:
+    run_id_code: fb
     type: claude
     model: fable
     pro_model: fable
@@ -43,6 +46,7 @@ backends:
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
 
   sonnet:
+    run_id_code: sn
     type: claude
     model: sonnet
     pro_model: sonnet
@@ -51,6 +55,7 @@ backends:
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
 
   haiku:
+    run_id_code: hk
     type: claude
     model: haiku
     pro_model: haiku
@@ -59,6 +64,11 @@ backends:
       CLAUDE_CODE_ATTRIBUTION_HEADER: "0"
 
   codex:            
+    run_id_code: cx
     type: codex
-    model: gpt-5.5 # you can change to gpt-5.4
-    pro_model: gpt-5.5
+    model: gpt-5.6-sol
+    pro_model: gpt-5.6-sol
+    pro_model_reasoning_effort: xhigh
+    # 追加到顶层 system_prompt 之后；Codex 会将其作为 developer instructions 注入。
+    # system_prompt: |
+    #   此 backend 专属的附加指令。

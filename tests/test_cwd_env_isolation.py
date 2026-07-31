@@ -25,6 +25,7 @@ from cli import main as cli_main
 from cli.commands import open as open_cmd
 from cli.commands import resume as resume_cmd
 from cli.commands import run as run_cmd
+from cli.commands import session_target
 
 
 class CwdEnvIsolationTests(unittest.TestCase):
@@ -154,8 +155,8 @@ class SavedCwdConfigTests(unittest.TestCase):
             conn = mock.Mock()
             rebound = mock.Mock()
             with (
-                mock.patch.object(open_cmd, "get_db", return_value=conn),
-                mock.patch.object(open_cmd, "find_run", return_value=self._row(target)),
+                mock.patch.object(session_target, "get_db", return_value=conn),
+                mock.patch.object(session_target, "find_run", return_value=self._row(target)),
                 mock.patch.object(open_cmd, "Config", return_value=rebound) as config_cls,
                 mock.patch.object(open_cmd, "_open_interactive") as launch,
             ):
@@ -167,17 +168,15 @@ class SavedCwdConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as target:
             conn = mock.Mock()
             rebound = mock.Mock()
-            fake_stdin = mock.Mock(isatty=lambda: True)
             with (
-                mock.patch.object(resume_cmd, "get_db", return_value=conn),
-                mock.patch.object(resume_cmd, "find_run", return_value=self._row(target)),
+                mock.patch.object(session_target, "get_db", return_value=conn),
+                mock.patch.object(session_target, "find_run", return_value=self._row(target)),
                 mock.patch.object(resume_cmd, "Config", return_value=rebound) as config_cls,
-                mock.patch.object(resume_cmd.sys, "stdin", new=fake_stdin),
-                mock.patch.object(open_cmd, "_open_interactive") as launch,
+                mock.patch.object(run_cmd, "_execute") as execute,
             ):
-                resume_cmd.cmd_resume(["1"], mock.Mock())
+                resume_cmd.cmd_resume(["1", "--text", "continue"], mock.Mock())
             config_cls.assert_called_once_with(cwd=os.path.abspath(target))
-            self.assertIs(launch.call_args.args[0], rebound)
+            self.assertIs(execute.call_args.args[4], rebound)
 
 
 if __name__ == "__main__":

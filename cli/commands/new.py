@@ -19,9 +19,9 @@ import datetime
 from ..core import (
     get_db,
     alloc_seq,
-    backend_abbrev,
     slug_clean,
     TASKS_DIR,
+    open_private_text,
 )
 from ..config import Config
 
@@ -77,7 +77,7 @@ def cmd_new(argv: list[str], config: Config):
         )
         sys.exit(2)
 
-    b2 = backend_abbrev(backend_name)
+    b2 = config.backend_run_id_code(backend_name)
     clean_slug = slug_clean(slug_arg) if slug_arg else "task"
 
     mmdd = datetime.date.today().strftime("%m%d")
@@ -93,8 +93,7 @@ def cmd_new(argv: list[str], config: Config):
         if sys.stdin.isatty():
             print("handoff new: --write requires prompt text on stdin", file=sys.stderr)
             sys.exit(2)
-        os.makedirs(os.path.dirname(prompt_path), exist_ok=True)
-        with open(prompt_path, "w", encoding="utf-8") as f:
+        with open_private_text(prompt_path, "w") as f:
             f.write(sys.stdin.read())
 
     print(prompt_path)

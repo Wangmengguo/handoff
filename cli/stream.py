@@ -25,8 +25,16 @@ import os
 import subprocess
 import signal
 import datetime
+from .core import open_private_text
 from .jsonl_parser import extract_result, format_event_for_stream, parse_jsonl_line
-from .runtime_info import merge_usage, scan_jsonl_usage, update_runtime_info, usage_from_json_line, usage_is_empty
+from .runtime_info import (
+    merge_usage,
+    process_start_token,
+    scan_jsonl_usage,
+    update_runtime_info,
+    usage_from_json_line,
+    usage_is_empty,
+)
 
 
 def _now_ts() -> str:
@@ -217,12 +225,12 @@ def execute_run(
     def emit_result_marker():
         disp = f"RESULT={result_path}"
         print(disp, file=sys.stderr, flush=True)
-        with open(out_path, "a", encoding="utf-8") as of:
+        with open_private_text(out_path, "a") as of:
             of.write(disp + "\n")
 
     def finish_success(result_text: str):
         update_status("success", clear_pid=True, persist_usage=True)
-        with open(result_path, "w", encoding="utf-8") as rf:
+        with open_private_text(result_path, "w") as rf:
             rf.write(result_text)
         emit_result_marker()
         conn.close()
@@ -241,11 +249,16 @@ def execute_run(
         stderr=subprocess.STDOUT,
         preexec_fn=preexec_fn,
     )
-    update_runtime_info(conn, uid, pid=proc.pid)
+    update_runtime_info(
+        conn,
+        uid,
+        pid=proc.pid,
+        process_start_token=process_start_token(proc.pid),
+    )
     conn.commit()
 
     try:
-        with open(jsonl_path, "w", encoding="utf-8") as jf, open(out_path, "w", encoding="utf-8") as of:
+        with open_private_text(jsonl_path, "w") as jf, open_private_text(out_path, "w") as of:
 
             def handle_events(events):
                 for kind, payload in events:
@@ -283,7 +296,7 @@ def execute_run(
             proc.kill()
             proc.wait()
         update_status("interrupted", clear_pid=True, persist_usage=True)
-        with open(result_path, "w", encoding="utf-8") as rf:
+        with open_private_text(result_path, "w") as rf:
             rf.write("INTERRUPTED\n")
         emit_result_marker()
         print("\nhandoff run: interrupted", file=sys.stderr)
@@ -294,7 +307,7 @@ def execute_run(
 
     if current_status() == "interrupted":
         update_status("interrupted", clear_pid=True, persist_usage=True)
-        with open(result_path, "w", encoding="utf-8") as rf:
+        with open_private_text(result_path, "w") as rf:
             rf.write("INTERRUPTED\n")
         emit_result_marker()
         conn.close()
@@ -314,7 +327,7 @@ def execute_run(
         diag = f"handoff run: backend reported an error: {parser.result_text}\n" + diag
     print(diag.rstrip(), file=sys.stderr)
     print(f"JSONL={jsonl_path}", file=sys.stderr)
-    with open(result_path, "w", encoding="utf-8") as rf:
+    with open_private_text(result_path, "w") as rf:
         rf.write(diag)
     emit_result_marker()
     conn.close()

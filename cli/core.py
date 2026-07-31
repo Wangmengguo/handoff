@@ -33,6 +33,33 @@ TASKS_DIR = os.path.join(STATE_DIR, "tasks")
 _MAX_DAILY = 1035  # ZZ is max seq_code
 _RUNTIME_BACKFILL_STARTED = False
 
+
+def ensure_private_dir(path: str) -> None:
+    """Create a handoff state directory and restrict it to the current user."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
+def open_private_text(path: str, mode: str = "w"):
+    """Open a UTF-8 state file with owner-only permissions."""
+    if mode == "w":
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    elif mode == "a":
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    else:
+        raise ValueError(f"unsupported private text mode: {mode}")
+    ensure_private_dir(os.path.dirname(path))
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        return os.fdopen(fd, mode, encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+
 UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -50,8 +77,10 @@ _BACKEND_ABBREV: dict[str, str] = {
 }
 
 
-def backend_abbrev(backend_name: str) -> str:
-    """Return 2-char abbreviation for a backend name."""
+def backend_abbrev(backend_name: str, configured_code: str = "") -> str:
+    """Return the stable 2-char run-id code for a backend."""
+    if configured_code:
+        return configured_code.lower()
     name = backend_name.lower()
     return _BACKEND_ABBREV.get(name, name[:2])
 
@@ -166,8 +195,9 @@ def seq_code_to_counter(code: str) -> int:
 def get_db():
     """Open (or create) the SQLite database, return a connection with row_factory set."""
     _migrate_legacy_state()
-    os.makedirs(DB_DIR, exist_ok=True)
-    os.makedirs(TASKS_DIR, exist_ok=True)
+    ensure_private_dir(STATE_DIR)
+    ensure_private_dir(DB_DIR)
+    ensure_private_dir(TASKS_DIR)
     runtime_backfill_needed = False
     conn = sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -280,6 +310,7 @@ def create_run(
     cwd: str,
     prompt_text: str,
     backend_name: str = "",
+    backend_code: str = "",
     session_id: Optional[str] = None,
     slug: str = "task",
     run_id_override: Optional[str] = None,
@@ -339,7 +370,7 @@ def create_run(
         )
 
         seq_code = counter_to_seq_code(n)
-        b2 = backend_abbrev(backend_name) if backend_name else "xx"
+        b2 = backend_abbrev(backend_name, backend_code) if backend_name else "xx"
         clean = slug_clean(slug)
         run_id = f"{mmdd}-{b2}-{seq_code}-{clean}"
 
@@ -432,7 +463,7 @@ def find_run(conn: sqlite3.Connection, selector: Optional[str]):
 
 def task_paths(run_id: str):
     """Return (prompt, out, result) paths under TASKS_DIR using run_id as basename."""
-    os.makedirs(TASKS_DIR, exist_ok=True)
+    ensure_private_dir(TASKS_DIR)
     return (
         os.path.join(TASKS_DIR, f"{run_id}.prompt.md"),
         os.path.join(TASKS_DIR, f"{run_id}.out.txt"),

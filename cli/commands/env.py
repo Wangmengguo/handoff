@@ -22,9 +22,15 @@ def cmd_env(_args):
     config = user_config_path()
     tasks = os.path.join(user_config_dir(), "tasks")
     runs = os.path.join(user_config_dir(), "runs")
+    integrations_manifest = os.path.join(user_config_dir(), "integrations.json")
+    integrations_source = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "integrations")
+    )
 
     # Print paths unconditionally — env must work even with a broken config.
     print(f"config={config}")
     print(f"backend_types={backend_types_path}")
     print(f"tasks={tasks}          # prompt / .out / .result files")
     print(f"runs={runs}            # raw jsonl streams")
+    print(f"integrations_manifest={integrations_manifest}")
+    print(f"integrations_source={integrations_source}")

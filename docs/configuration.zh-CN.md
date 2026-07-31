@@ -45,8 +45,8 @@ backends:
 | backend | type | 模型 | 底层 | 需要配置 |
 | --- | --- | --- | --- | --- |
 | `deepseek` | claude | `deepseek-v4-flash`（pro: `deepseek-v4-pro[1m]`） | `claude -p` → DeepSeek Anthropic 端点 | token |
-| `opus` | claude | `claude-opus-4-8` | `claude -p` → 本机 Claude 登录态 | 无 |
-| `codex` | codex | `gpt-5.5` | `codex exec` → 本机 Codex 登录态 | 无 |
+| `opus` | claude | `opus` alias | `claude -p` → 本机 Claude 登录态 | 无 |
+| `codex` | codex | `gpt-5.6-sol` | `codex exec` → 本机 Codex 登录态 | 无 |
 
 默认目标是 `backends` 下的**第一个条目**。
 
@@ -59,7 +59,9 @@ backends:
 
 合并语义：**映射递归合并，列表整体替换**（不会拼接）。`env` 是你全权书写的——机制层不带任何 `env` 映射，所有环境变量都由你设置。
 
-字符串值里的 `${ENV_VAR}` 在合并后统一展开。未设置的环境变量展开为空字符串。
+字符串值里的 `${ENV_VAR}` 在合并后统一展开。优先级为真实环境变量、目标 cwd 的
+`.env`、`~/.handoff/.env`；仍未设置时展开为空字符串。`run/open/resume --cwd`
+始终以实际目标目录加载项目 `.env`，不会复用启动目录的凭据。
 
 `type: claude` 的 backend 是**环境密闭**的：启动前会先清除继承自外层 shell 的
 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` 等已知变量，再应用你
@@ -123,8 +125,22 @@ backends:
 ```yaml
 # ~/.handoff/config.yaml
 system_prompt: |
-  你是一个精于代码实现的助手。收到任务后直接开始写代码，不要...
+你是一个精于代码实现的助手。收到任务后直接开始写代码，不要...
 ```
+
+也可以在单个 backend 下追加专属指令。它总是排在上述全局（或内置）提示之后：
+
+```yaml
+backends:
+  codex:
+    type: codex
+    model: gpt-5.6-sol
+    system_prompt: |
+      这个指令只对 codex 生效。
+```
+
+Claude 型 backend 使用 `--append-system-prompt`；Codex 型 backend 使用其
+`developer_instructions` 配置项注入同一段内容，不会把指令拼进任务正文。
 
 这是唯一可以覆盖的内置值。其他机制层字段（`type_defaults`、flag 模板等）无法在用户 config 中覆盖——即使写了也会被警告并忽略。
 
@@ -138,7 +154,9 @@ system_prompt: |
 | `description` | 显示用描述（可选） |
 | `model` | 默认模型名（claude 型必填） |
 | `pro_model` | `--pro` 时使用的模型名 |
+| `run_id_code` | 可选的两位小写字母，用于 run ID；多个 backend 的值必须唯一，名称前两位冲突时必须显式配置 |
 | `env` | 该 backend 专属的环境变量。支持 `{model}`、`{pro_model}`、`{home}` 占位符，以及 `${ENV_VAR}` shell 展开 |
+| `system_prompt` | 追加到全局/内置 system_prompt 之后的 backend 专属指令 |
 
 顶层可写字段：
 
