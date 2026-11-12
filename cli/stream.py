@@ -103,8 +103,9 @@ class ClaudeStreamParser:
         self._last_plan = plan_text
 
 
-def _first_line(text: str, limit: int = 200) -> str:
-    line = text.strip().splitlines()[0] if text.strip() else ""
+def _first_line(text: object, limit: int = 200) -> str:
+    value = text if isinstance(text, str) else str(text)
+    line = value.strip().splitlines()[0] if value.strip() else ""
     return line[:limit]
 
 
@@ -183,8 +184,139 @@ class CodexStreamParser:
         return []
 
 
+class OpenCodeStreamParser:
+    """Collect OpenCode JSON events and keep its session available for resume."""
+
+    def __init__(self):
+        self.result_text = None
+        self.result_is_error = False
+        self.session_id = None
+        self.usage = {}
+        self._current_texts = []
+        self._last_completed_text = ""
+
+    def feed(self, line: str) -> list[tuple[str, str]]:
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            return []
+        if not isinstance(obj, dict):
+            return []
+        out = []
+        sid = obj.get("sessionID")
+        if isinstance(sid, str) and sid and sid != self.session_id:
+            self.session_id = sid
+            out.append(("session", sid))
+        etype = obj.get("type")
+        part = obj.get("part") or {}
+        if etype == "step_start":
+            self._current_texts = []
+        elif etype == "text" and isinstance(part, dict):
+            value = part.get("text")
+            if isinstance(value, str) and value:
+                self._current_texts.append(value)
+                out.append(("progress", f"{_now_ts()} {_first_line(value)}"))
+        elif etype == "error":
+            error = obj.get("error") or {}
+            if isinstance(error, dict):
+                data = error.get("data") or {}
+                message = error.get("message") or (data.get("message") if isinstance(data, dict) else "")
+            else:
+                message = str(error)
+            self.result_is_error = True
+            self.result_text = str(message or "OpenCode reported an error")
+            out.append(("progress", f"{_now_ts()} error: {_first_line(self.result_text)}"))
+        elif etype == "step_finish":
+            if self._current_texts:
+                self._last_completed_text = "".join(self._current_texts)
+                self._current_texts = []
+            usage, _ = usage_from_json_line(line, "opencode")
+            if usage:
+                self.usage = merge_usage(self.usage, usage, accumulate_turn=True)
+        return out
+
+    def finish(self) -> list[tuple[str, str]]:
+        if not self.result_is_error:
+            if self._current_texts:
+                self.result_text = "".join(self._current_texts)
+            elif self._last_completed_text:
+                self.result_text = self._last_completed_text
+        return []
+
+
+class PiStreamParser:
+    """Read Pi JSON mode events, retaining the session and final assistant turn."""
+
+    def __init__(self):
+        self.result_text = None
+        self.result_is_error = False
+        self.session_id = None
+        self.usage = {}
+        self._last_progress = ""
+
+    def feed(self, line: str) -> list[tuple[str, str]]:
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            return []
+        if not isinstance(obj, dict):
+            return []
+        etype = obj.get("type")
+        if etype == "session":
+            sid = obj.get("id")
+            if isinstance(sid, str) and sid:
+                self.session_id = sid
+                return [("session", sid)]
+        if etype == "message_end":
+            message = obj.get("message") or {}
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                return []
+            usage, _ = usage_from_json_line(line, "pi")
+            if usage:
+                self.usage = merge_usage(self.usage, usage, accumulate_turn=True)
+            content = message.get("content") or []
+            if not isinstance(content, list):
+                content = []
+            text = "".join(
+                part.get("text", "") for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            )
+            stop_reason = message.get("stopReason")
+            if stop_reason in ("error", "aborted"):
+                self.result_text = str(
+                    message.get("errorMessage") or text or "Pi reported an error"
+                )
+                self.result_is_error = True
+                progress = f"error: {_first_line(self.result_text)}"
+                self._last_progress = progress
+                return [("progress", f"{_now_ts()} {progress}")]
+            if text:
+                self.result_text = text
+                self.result_is_error = False
+                progress = _first_line(text)
+                if progress and progress != self._last_progress:
+                    self._last_progress = progress
+                    return [("progress", f"{_now_ts()} {progress}")]
+            return []
+        if etype == "error":
+            error = obj.get("error") or obj.get("message") or "Pi reported an error"
+            self.result_text = error.get("message", str(error)) if isinstance(error, dict) else str(error)
+            self.result_is_error = True
+            return [("progress", f"{_now_ts()} error: {_first_line(self.result_text)}")]
+        return []
+
+    def finish(self) -> list[tuple[str, str]]:
+        return []
+
+
 def make_parser(backend_type: str):
-    return CodexStreamParser() if backend_type == "codex" else ClaudeStreamParser()
+    if backend_type == "codex":
+        return CodexStreamParser()
+    if backend_type == "opencode":
+        return OpenCodeStreamParser()
+    if backend_type == "pi":
+        return PiStreamParser()
+    return ClaudeStreamParser()
 
 
 def execute_run(
@@ -313,7 +445,9 @@ def execute_run(
         conn.close()
         sys.exit(130)
 
-    if parser.result_text is not None and not parser.result_is_error:
+    if parser.result_text is not None and not parser.result_is_error and (
+        backend_type not in ("opencode", "pi") or proc.returncode == 0
+    ):
         finish_success(parser.result_text)
 
     if backend_type == "claude":

@@ -17,21 +17,21 @@ def test_configured_backend_codes_are_stable_and_unique(monkeypatch, tmp_path):
         tmp_path,
         """
 backends:
-  go-glm:
+  worker-alpha:
     type: claude
-    model: glm
-    run_id_code: gl
-  go-kimi:
+    model: alpha
+    run_id_code: wa
+  worker-beta:
     type: claude
-    model: kimi
-    run_id_code: km
+    model: beta
+    run_id_code: wb
 """,
     )
 
     config = Config()
 
-    assert config.backend_run_id_code("go-glm") == "gl"
-    assert config.backend_run_id_code("go-kimi") == "km"
+    assert config.backend_run_id_code("worker-alpha") == "wa"
+    assert config.backend_run_id_code("worker-beta") == "wb"
 
 
 def test_ambiguous_backend_codes_are_rejected(monkeypatch, tmp_path, capsys):
@@ -40,19 +40,19 @@ def test_ambiguous_backend_codes_are_rejected(monkeypatch, tmp_path, capsys):
         tmp_path,
         """
 backends:
-  go-glm:
+  worker-alpha:
     type: claude
-    model: glm
-  go-kimi:
+    model: alpha
+  worker-beta:
     type: claude
-    model: kimi
+    model: beta
 """,
     )
 
     with pytest.raises(SystemExit):
         Config()
 
-    assert "share run_id_code 'go'" in capsys.readouterr().err
+    assert "share run_id_code 'wo'" in capsys.readouterr().err
 
 
 def test_backend_code_must_be_two_lowercase_letters(monkeypatch, tmp_path, capsys):
@@ -61,10 +61,10 @@ def test_backend_code_must_be_two_lowercase_letters(monkeypatch, tmp_path, capsy
         tmp_path,
         """
 backends:
-  go-glm:
+  worker-alpha:
     type: claude
-    model: glm
-    run_id_code: GLM
+    model: alpha
+    run_id_code: WAA
 """,
     )
 

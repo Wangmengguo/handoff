@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import datetime
 
@@ -298,6 +299,33 @@ def _execute(
         print(f"SESSION={session_id or 'pending'}")
         print(f"CMD: {format_shell_command(cwd, cmd, unset_keys, set_env)}")
         return
+
+    probe_cmd = build_args(
+        backend_cfg,
+        prompt_text,
+        resume_session_id,
+        model=model,
+        pro_model=backend_cfg.get("pro_model", ""),
+        model_reasoning_effort=model_reasoning_effort,
+        resume=bool(resume_session_id),
+        cwd=cwd,
+    )
+    executable = probe_cmd[0]
+    if shutil.which(executable) is None:
+        print(
+            f"handoff: backend '{backend_name}' requires executable "
+            f"'{executable}', but it was not found on PATH",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    # Start the best-effort update notice only after all argument and backend
+    # validation has completed and this command is committed to a real run.
+    # Help, dry-run, and other fast exits must not leave a daemon TLS thread
+    # racing interpreter shutdown.
+    from ..version_check import maybe_check
+
+    maybe_check()
 
     conn = get_db()
 

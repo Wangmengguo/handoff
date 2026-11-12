@@ -202,6 +202,44 @@ def usage_from_json_line(line: str, backend_type: str = "") -> tuple[dict[str, A
         return None, False
 
     etype = obj.get("type")
+    # Pi and OpenCode event names are distinctive enough to recognize without
+    # the configured backend type.  Historical rows store the user-facing
+    # backend name (for example ``go-deepseek``), not the mechanism type.
+    if etype == "message_end":
+        message = obj.get("message") or {}
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            return None, False
+        usage = message.get("usage") or {}
+        if not isinstance(usage, dict):
+            return None, False
+        cost = usage.get("cost") or {}
+        return {
+            "turns": 1,
+            "input_tokens": _safe_int(usage.get("input")),
+            "output_tokens": _safe_int(usage.get("output")),
+            "reasoning_output_tokens": _safe_int(usage.get("reasoning")),
+            "cache_read_input_tokens": _safe_int(usage.get("cacheRead")),
+            "cache_creation_input_tokens": _safe_int(usage.get("cacheWrite")),
+            "total_tokens": _safe_int(usage.get("totalTokens")),
+            "cost_usd": _safe_float(cost.get("total")) if isinstance(cost, dict) else 0.0,
+        }, True
+    if etype == "step_finish":
+        part = obj.get("part") or {}
+        tokens = part.get("tokens") or {} if isinstance(part, dict) else {}
+        if not isinstance(tokens, dict):
+            tokens = {}
+        cache = tokens.get("cache") or {}
+        if not isinstance(cache, dict):
+            cache = {}
+        return {
+            "turns": 1,
+            "input_tokens": _safe_int(tokens.get("input")),
+            "output_tokens": _safe_int(tokens.get("output")),
+            "reasoning_output_tokens": _safe_int(tokens.get("reasoning")),
+            "cache_read_input_tokens": _safe_int(cache.get("read")),
+            "cache_creation_input_tokens": _safe_int(cache.get("write")),
+            "cost_usd": _safe_float(part.get("cost")) if isinstance(part, dict) else 0.0,
+        }, True
     if etype == "result":
         usage = obj.get("usage") or {}
         if not isinstance(usage, dict):
@@ -245,7 +283,11 @@ def scan_jsonl_usage(jsonl_path: str, backend_type: str = "") -> dict[str, Any]:
                 parsed, is_final = usage_from_json_line(line, backend_type)
                 if not parsed:
                     continue
-                if backend_type == "codex" and is_final:
+                try:
+                    event_type = json.loads(line).get("type")
+                except (AttributeError, ValueError):
+                    event_type = None
+                if is_final and event_type in ("turn.completed", "step_finish", "message_end"):
                     usage = merge_usage(usage, parsed, accumulate_turn=True)
                 else:
                     usage = merge_usage(usage, parsed)

@@ -9,18 +9,19 @@
 # "${VAR}" 会展开同名环境变量。
 
 backends:
+  go-deepseek:
+    run_id_code: gd
+    type: pi
+    model: opencode-go/deepseek-v4.1-flash
+    pro_model: opencode-go/deepseek-v4.1-flash
+
   deepseek:
     run_id_code: ds
     type: claude
-    model: deepseek-v4-flash
-    pro_model: deepseek-v4-pro
+    model: deepseek-flash
+    pro_model: deepseek-flash
     env:
       ANTHROPIC_MODEL: "{model}"
-
-      ## you can also use opencode:
-      ## @see  https://github.com/iTzFaisal/oc-cc-proxy.git
-      # ANTHROPIC_BASE_URL: http://127.0.0.1:4000 
-      # ANTHROPIC_AUTH_TOKEN: unused      
 
       ANTHROPIC_BASE_URL: https://api.deepseek.com/anthropic
       ANTHROPIC_AUTH_TOKEN: "${DEEPSEEK_API_KEY}"   # 或直接写 sk-...

@@ -40,15 +40,16 @@ backends:
       ANTHROPIC_AUTH_TOKEN: "sk-..."
 ```
 
-## 三个内置目标
+## 核心执行目标
 
 | backend | type | 模型 | 底层 | 需要配置 |
 | --- | --- | --- | --- | --- |
-| `deepseek` | claude | `deepseek-v4-flash`（pro: `deepseek-v4-pro[1m]`） | `claude -p` → DeepSeek Anthropic 端点 | token |
-| `opus` | claude | `opus` alias | `claude -p` → 本机 Claude 登录态 | 无 |
-| `codex` | codex | `gpt-5.6-sol` | `codex exec` → 本机 Codex 登录态 | 无 |
+| `go-deepseek` *(默认)* | pi | `opencode-go/deepseek-v4.1-flash` | `pi --print` → OpenCode Go 订阅 | 零配置（复用 Pi） |
+| `deepseek` | claude | `deepseek-flash`（DeepSeek V4.1 Flash） | `claude -p` → DeepSeek 官方 Anthropic 端点 | `DEEPSEEK_API_KEY` token |
+| `codex` | codex | `gpt-5.6-sol` | `codex exec` → 本机 Codex 登录态 | 零配置（复用 Codex） |
+| `sonnet` / `opus` / `haiku` | claude | 对应别名（内部映射） | `claude -p` → 本机 Claude Code 映射代理 | 零配置（复用 Claude） |
 
-默认目标是 `backends` 下的**第一个条目**。
+默认目标是 `backends` 下的**第一个条目**（当前为 `go-deepseek`）。
 
 ## backend 解析
 
@@ -85,26 +86,6 @@ backends:
 
 `type: claude` 的 backend 必须带有 `model` 字段（否则启动时报错）。`env` 块里的 `{model}` 占位符会在运行时替换为该 backend 解析出的模型名（`--pro` 时取 `pro_model`）。
 
-### 本地 OpenCode proxy
-
-```yaml
-backends:
-  opencode:
-    type: claude
-    model: deepseek-v4-flash
-    pro_model: "deepseek-v4-pro[1m]"
-    env:
-      ANTHROPIC_BASE_URL: http://127.0.0.1:4000
-      ANTHROPIC_AUTH_TOKEN: unused
-      ANTHROPIC_MODEL: "{model}"
-      ANTHROPIC_DEFAULT_OPUS_MODEL: "{pro_model}"
-      ANTHROPIC_DEFAULT_SONNET_MODEL: "{model}"
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: "{model}"
-      CLAUDE_CODE_SUBAGENT_MODEL: "{model}"
-```
-
-OpenCode 的本地 proxy 需要完整的 Anthropic 模型映射。你可以在 `env` 块里自由设置任意变量——没有限制。
-
 ## include 机制
 
 ```yaml
@@ -113,7 +94,7 @@ include: ~/.handoff/private-tokens.yaml
 
 backends:
   deepseek:
-    model: deepseek-v4-flash  # 覆盖 include 进来的值
+    model: deepseek-flash  # 覆盖 include 进来的值
 ```
 
 `include` 可以是字符串（单文件）或列表（多文件，按顺序合并）。路径解析：先相对于**当前文件所在目录**，再 fallback 到包目录。有循环检测（按 realpath 去重）。

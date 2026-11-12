@@ -74,7 +74,8 @@ def maybe_check():
     """Non-blocking version check, at most once per 24h.
 
     Lightweight — spawns a daemon thread and returns immediately.
-    Call once early in main() before subcommand dispatch.
+    Call only after a real backend run has passed all fast validation, so the
+    interpreter cannot exit while this thread is still starting up.
     """
     now = time.time()
     state = _load_state()

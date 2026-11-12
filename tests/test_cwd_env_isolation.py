@@ -132,7 +132,7 @@ class RunCwdPersistenceTests(unittest.TestCase):
             ):
                 run_cmd.cmd_run(
                     ["--cwd", "target", "--text", "hello"],
-                    mock.Mock(default_backend="go-glm"),
+                    mock.Mock(default_backend="deepseek"),
                 )
             self.assertEqual(execute.call_args.args[0], target)
 
@@ -145,7 +145,7 @@ class SavedCwdConfigTests(unittest.TestCase):
         return {
             "uuid": "uuid-1",
             "session_id": "session-1",
-            "backend": "go-glm",
+            "backend": "deepseek",
             "cwd": cwd,
             "runtime_info": "{}",
         }

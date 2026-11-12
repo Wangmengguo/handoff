@@ -6,6 +6,8 @@
 #   claude — PTY-wrapped `claude -p --output-format stream-json` against any
 #            Anthropic-compatible endpoint.
 #   codex  — `codex exec --json` against the local codex login state.
+#   opencode — `opencode run --format json` against the local OpenCode login state.
+#   pi — `pi --print --mode json` against the local Pi login state.
 #
 # Each type defines the CLI command, PTY wrapper, and flag templates.
 # Placeholders ({model}, {prompt}, {session_id}, {system_prompt}, {cwd}, {home})
@@ -88,4 +90,53 @@ types:
     # Interactive reopen: `codex resume <session_id>`.
     resume_flags:
       - "resume"
+      - "{session_id}"
+
+  opencode:
+    command: "opencode"
+    pty: []
+    session_flags:
+      - "run"
+      - "--standalone"
+      - "--format"
+      - "json"
+      - "--auto"
+      - "--model"
+      - "{model}"
+      - "{prompt}"
+    session_id_flags: []
+    continue_id_flags:
+      - "run"
+      - "--standalone"
+      - "--format"
+      - "json"
+      - "--auto"
+      - "--model"
+      - "{model}"
+      - "--session"
+      - "{session_id}"
+      - "{prompt}"
+    resume_flags:
+      - "--session"
+      - "{session_id}"
+
+  pi:
+    command: "pi"
+    pty: []
+    session_flags:
+      - "--print"
+      - "--mode"
+      - "json"
+      - "--approve"
+      - "--model"
+      - "{model}"
+      - "{prompt}"
+    session_id_flags:
+      - "--session-id"
+      - "{session_id}"
+    continue_id_flags:
+      - "--session-id"
+      - "{session_id}"
+    resume_flags:
+      - "--session-id"
       - "{session_id}"

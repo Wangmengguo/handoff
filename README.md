@@ -27,19 +27,18 @@ If you use more than one coding agent, these will sound familiar:
   — Just say: *"Resume the last DeepSeek handoff session, then do X."* It sends one more message in the old conversation, preserving its context.
 
 
-**The math is simple:** DeepSeek V4 is as capable as Sonnet, and on [OpenCode Go](https://opencode.ai/go?ref=JC54498ZNF) the same money buys **18× the work**:
+**The routing is simple:** use `go-deepseek` through Pi and your OpenCode Go login by default, or configure the official DeepSeek API as an independent alternative. Reserve premium subscriptions for planning and review.
 
 | Option | Relative cost for the same work |
 | --- | --- |
 | Claude Sonnet (subscription) | 1× (baseline) |
 | DeepSeek official API | **1/3** |
-| [OpenCode Go](https://opencode.ai/go?ref=JC54498ZNF) (includes DeepSeek V4) | **1/18** |
 
-So: **only pay for the SOTA model** (Opus / GPT-5.5) — use it to plan and review. Everything else goes to DeepSeek. With handoff, **$20 Claude Code (plan + dispatch) + $5 OpenCode Go (execution) ≈ the work of a $200 Claude Code Max.**
+So: **only pay for the SOTA model** (Opus / GPT-5.5) when its judgment matters; routine execution can go to either DeepSeek route.
 
 ## Quick start
 
-> **Before you start:** handoff works inside Claude Code (CLI or desktop app) or Codex. You need at least one of them installed and logged in.
+> **Before you start:** handoff works inside Claude Code (CLI or desktop app), Codex, or Pi. The default `go-deepseek` backend requires Pi with an active OpenCode Go login; without Pi, select another configured backend explicitly.
 
 ### 1. Install
 
@@ -49,26 +48,24 @@ handoff init        # creates config and installs the generic skills/runner
 uv tool upgrade handoff-cli   # update to the latest version
 ```
 
-### 2. Set your token
+### 2. Choose your DeepSeek route
 
-The `opus` and `codex` backends reuse your existing Claude Code / Codex logins — zero config. **Only DeepSeek needs a token.**
-
-For DeepSeek, we recommend the [OpenCode Go plan](https://opencode.ai/go?ref=JC54498ZNF) (lowest cost, includes DeepSeek V4). Once you have a key, edit `~/.handoff/config.yaml` and change just the `ANTHROPIC_AUTH_TOKEN` line:
-
-> ⚠️ **OpenCode Go users**: you need a local proxy to use OpenCode Go with Claude Code. See **[routatic/proxy](https://github.com/routatic/proxy)**.
+The default `go-deepseek` backend reuses Pi's OpenCode Go login and needs no extra token. The `opus` and `codex` backends likewise reuse your local Claude Code / Codex logins. If you prefer the official DeepSeek API, set `DEEPSEEK_API_KEY` in your environment or `~/.handoff/.env`.
 
 ```yaml
 # ~/.handoff/config.yaml — handoff init generates this for you
 backends:
-  deepseek:                          # ← first = default
+  go-deepseek:                       # ← first = default
+    type: pi
+    model: opencode-go/deepseek-v4.1-flash
+
+  deepseek:                          # optional official API route
     type: claude
-    model: deepseek-v4-flash
-    pro_model: "deepseek-v4-pro[1m]"
+    model: deepseek-flash
+    pro_model: deepseek-flash
     env:
       ANTHROPIC_BASE_URL: https://api.deepseek.com/anthropic
-      #for opencode-go you have to setup local proxy  
-      #see: https://github.com/routatic/proxy
-      ANTHROPIC_AUTH_TOKEN: "sk-..."  
+      ANTHROPIC_AUTH_TOKEN: "${DEEPSEEK_API_KEY}"
       ANTHROPIC_MODEL: "{model}"
 
   opus:                              # local claude login — zero config
@@ -85,11 +82,11 @@ Go back to Claude Code and say:
 
 > Make a plan, then use handoff to give it to DeepSeek.
 
-The task runs in the background; your session is never blocked. When it finishes, the agent reads the result and reports back.
+Claude Code runs the task in the background; Codex delegates waiting to its managed runner; Pi waits in a foreground bash call. In every host, the agent reads and verifies the result before reporting back.
 
 ### 4. Who you can hand work off to
 
-Claude Code and Codex each install one generic `handoff` skill. Name the desired
+Claude Code, Codex, and Pi each install one generic `handoff` skill. Name the desired
 target directly, such as “use handoff with DeepSeek”, “use the codex backend for
 a second opinion”, or “handoff to Opus”. An explicit backend, model, or pro tier
 is binding; autonomous fallback is allowed only when no target was specified or
@@ -97,7 +94,7 @@ the user explicitly permits it.
 
 ### 5. Watch progress / browse history
 
-Inside Claude Code, expand the background shell and you'll see live progress right there — it renders in the shell view and uses none of your main session's context. To browse history or follow a task on its own, use `handoff list` and `handoff tail` (see the FAQ below).
+In Claude Code, expand the background shell to see live progress without adding it to the main session's context. Codex waits through its managed runner, while Pi keeps the foreground bash call open until handoff exits. On any host, use `handoff list` and `handoff tail` to browse history or follow a task separately (see the FAQ below).
 
 ## FAQ
 
@@ -153,9 +150,9 @@ Yes. Inside `handoff list` and `handoff tail`, press `D` to toggle between `text
 
 <br>
 
-Yes. Have your agent send off several tasks in one message. Each runs on its own and reports back on its own — they never get in each other's way.
+Yes, subject to the host's execution model. Claude Code can launch several background tasks, while Codex can use one managed runner per task and wait for them independently. Pi waits in the foreground for each handoff call and has no managed background completion notification, so parallel dispatch depends on Pi's own agent or tool concurrency.
 
-<!-- docs/assets/parallel.jpg — ~621px wide — 2–3 background tasks from one message, each with its own RESULT= path -->
+<!-- docs/assets/parallel.jpg: ~621px wide; 2-3 concurrent tasks from one message, each with its own RESULT= path -->
 <img src="https://raw.githubusercontent.com/dazuiba/handoff/main/docs/assets/parallel.jpg" width="621" alt="Parallel dispatch">
 
 </details>
@@ -202,10 +199,13 @@ The env block is entirely yours — every key=value you set is exported before t
 
 <br>
 
-1. Your agent hands the whole task to handoff, which runs it **in the background** — your session never blocks.
-2. handoff launches the matching CLI (`claude -p` / `codex exec`) in an isolated context and streams the full output to disk.
-3. The main session receives exactly one line: `RESULT=<path-to-result-file>`. Progress goes to the background shell view — **never** into your main context.
-4. On completion the agent gets notified, reads the result file, and reports back to you.
+1. Your agent writes the complete task to a prompt file. handoff launches the matching CLI (`claude -p` / `codex exec`) in an isolated context and streams the full output to disk.
+2. The host controls how the task is awaited:
+   - Claude Code runs handoff as a background command and receives a completion notification.
+   - Codex delegates one foreground handoff command to a managed, zero-context `handoff-runner`; the main session waits for the runner instead of polling handoff itself.
+   - Pi runs handoff in a foreground bash call. Pi currently has no managed background completion notification, so that call remains occupied until handoff exits or times out.
+3. When handoff exits, the waiting shell or runner returns one line: `RESULT=<path-to-result-file>`.
+4. The agent reads the result file, verifies the actual artifacts, and reports back to you.
 5. The `RESULT=` path is also a stable handle for the conversation: every follow-up round resumes the same session.
 
 </details>

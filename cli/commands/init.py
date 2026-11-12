@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -15,6 +16,20 @@ MANIFEST_NAME = "integrations.json"
 _KNOWN_LEGACY_AGENT_HASHES = {
     # handoff-ds.toml distributed by the pre-v4 local integration.
     "4e4d18c4dc33502aff007c059660c54588bf126fd11b561a87717f17a41c4f07",
+}
+_KNOWN_LEGACY_SKILL_HASHES = {
+    "handoff-codex": "dc0e06bbb7fe0da9faa5a3c1179357ab63a2d04db3c382e2ce9413ca7845c3fa",
+    "handoff-ds": "929a67d86eaedf32188464bc491efa17389eaac4fef5d640fa886650e5634ca1",
+    "handoff-gemini": "bca6c3ff48519642d1cd158e771ecb6126c4714625b3414270630415dc214f51",
+    "handoff-opus": "9da5691f0d9a62fd33946e49415e3085bcaed15ebbe5bca4fe999faa59e2c049",
+}
+_KNOWN_LEGACY_CODEX_METADATA_HASH = (
+    "a1499d95abd8447558c535fe5554adcc3c9b988a0a39264a6283d430effe1e94"
+)
+_LEGACY_SKILLS_BY_HOST = {
+    # v4.0.1 intentionally excluded handoff-opus from Claude Code.
+    "claude": ("handoff-codex", "handoff-ds", "handoff-gemini"),
+    "codex": ("handoff-codex", "handoff-ds", "handoff-gemini", "handoff-opus"),
 }
 
 
@@ -45,6 +60,13 @@ def _home_path(*parts: str) -> str:
     return os.path.join(os.path.expanduser("~"), *parts)
 
 
+def _pi_agent_dir() -> str:
+    configured = os.environ.get("PI_CODING_AGENT_DIR")
+    if configured:
+        return os.path.abspath(os.path.expanduser(configured))
+    return _home_path(".pi", "agent")
+
+
 def _state_dir() -> str:
     return _home_path(".handoff")
 
@@ -71,6 +93,12 @@ def artifact_specs() -> list[ArtifactSpec]:
             "skill",
             os.path.join(root, "claude", "handoff", "SKILL.md"),
             _home_path(".claude", "skills", "handoff", "SKILL.md"),
+        ),
+        ArtifactSpec(
+            "pi",
+            "skill",
+            os.path.join(root, "pi", "handoff", "SKILL.md"),
+            os.path.join(_pi_agent_dir(), "skills", "handoff", "SKILL.md"),
         ),
         ArtifactSpec(
             "codex",
@@ -172,6 +200,39 @@ def _previous_hashes(*, require_compatible: bool = False) -> dict[str, str]:
     }
 
 
+def _manifest_entry_spec(entry: object, specs: list[ArtifactSpec]) -> ArtifactSpec | None:
+    """Return the exact current target described by a trustworthy entry."""
+    if not isinstance(entry, dict):
+        return None
+    path = entry.get("path")
+    installed_hash = entry.get("sha256")
+    spec = next((candidate for candidate in specs if candidate.destination == path), None)
+    if (
+        spec is None
+        or entry.get("host") != spec.host
+        or entry.get("kind") != spec.kind
+        or entry.get("protocol_version") != PROTOCOL_VERSION
+        or not isinstance(installed_hash, str)
+        or re.fullmatch(r"[0-9a-f]{64}", installed_hash) is None
+    ):
+        return None
+    return spec
+
+
+def _require_current_manifest_targets(manifest: dict, specs: list[ArtifactSpec]) -> None:
+    invalid = [
+        entry
+        for entry in manifest.get("artifacts", [])
+        if _manifest_entry_spec(entry, specs) is None
+    ]
+    if invalid:
+        raise IntegrationConflict(
+            "integration manifest contains an unrecognized or relocated target; "
+            "restore the previous host directory setting and uninstall first, "
+            "or move the manifest aside after inspecting it"
+        )
+
+
 def _retire_known_legacy_agent(*, force: bool = False) -> int:
     """Retire only the exact agent previously installed by handoff itself."""
     legacy = _home_path(".codex", "agents", "handoff-ds.toml")
@@ -189,14 +250,85 @@ def _retire_known_legacy_agent(*, force: bool = False) -> int:
     return 1
 
 
+def _legacy_skill_artifacts() -> list[tuple[str, str, str]]:
+    """Return exact v4.0.1 destinations, old sources, and distributed hashes."""
+    old_root = os.path.join(_pkg_root(), "skills")
+    artifacts = []
+    for host, names in _LEGACY_SKILLS_BY_HOST.items():
+        for name in names:
+            relative = ("skills", name, "SKILL.md")
+            artifacts.append(
+                (
+                    _home_path(f".{host}", *relative),
+                    os.path.join(old_root, name, "SKILL.md"),
+                    _KNOWN_LEGACY_SKILL_HASHES.get(name, ""),
+                )
+            )
+    artifacts.append(
+        (
+            _home_path(
+                ".codex", "skills", "handoff-codex", "agents", "openai.yaml"
+            ),
+            os.path.join(
+                old_root, "handoff-codex", "agents", "openai.yaml"
+            ),
+            _KNOWN_LEGACY_CODEX_METADATA_HASH,
+        )
+    )
+    return artifacts
+
+
+def _legacy_artifact_is_known(path: str, old_source: str, known_hash: str) -> bool:
+    if os.path.islink(path):
+        return os.path.realpath(path) == os.path.abspath(old_source)
+    return bool(
+        known_hash
+        and os.path.isfile(path)
+        and _sha256(path) == known_hash
+    )
+
+
+def _legacy_skill_conflicts() -> list[str]:
+    return [
+        path
+        for path, old_source, known_hash in _legacy_skill_artifacts()
+        if os.path.lexists(path)
+        and not _legacy_artifact_is_known(path, old_source, known_hash)
+    ]
+
+
+def _retire_known_legacy_skills() -> int:
+    retired = 0
+    for path, old_source, known_hash in _legacy_skill_artifacts():
+        if not os.path.lexists(path):
+            continue
+        if not _legacy_artifact_is_known(path, old_source, known_hash):
+            continue
+        backup = _backup_path(path, ".removed.bak")
+        os.rename(path, backup)
+        retired += 1
+        print(f"✓ Retired {_short(path)} -> {_short(backup)}")
+    return retired
+
+
 def install_integrations(*, force: bool = False) -> IntegrationResult:
     """Install generic host adapters without clobbering unowned files."""
     from ..core import ensure_private_dir
 
     ensure_private_dir(_state_dir())
     specs = artifact_specs()
+    manifest = _load_manifest(require_compatible=True)
+    _require_current_manifest_targets(manifest, specs)
     previous = _previous_hashes(require_compatible=True)
     conflicts = []
+
+    legacy_skill_conflicts = _legacy_skill_conflicts()
+    if legacy_skill_conflicts:
+        joined = "\n  ".join(_short(path) for path in legacy_skill_conflicts)
+        raise IntegrationConflict(
+            "legacy integrations are user-modified or unknown and were preserved; "
+            "move them aside after inspecting them:\n  " + joined
+        )
 
     for spec in specs:
         if not os.path.isfile(spec.source):
@@ -255,12 +387,13 @@ def install_integrations(*, force: bool = False) -> IntegrationResult:
         )
 
     retired = _retire_known_legacy_agent(force=force)
+    retired += _retire_known_legacy_skills()
     _write_manifest(entries)
     return IntegrationResult(changed=changed, retired=retired)
 
 
 def integration_status() -> list[dict[str, str]]:
-    _manifest, manifest_state = _read_manifest()
+    manifest, manifest_state = _read_manifest()
     if manifest_state in {"invalid", "protocol-mismatch"}:
         return [
             {
@@ -275,7 +408,16 @@ def integration_status() -> list[dict[str, str]]:
     rows = []
     for spec in artifact_specs():
         expected = _sha256(spec.source)
-        if not os.path.lexists(spec.destination):
+        relocated = any(
+            isinstance(entry, dict)
+            and entry.get("host") == spec.host
+            and entry.get("kind") == spec.kind
+            and entry.get("path") != spec.destination
+            for entry in manifest.get("artifacts", [])
+        )
+        if relocated:
+            state = "path-mismatch"
+        elif not os.path.lexists(spec.destination):
             state = "missing"
         elif not os.path.isfile(spec.destination):
             state = "conflict"
@@ -293,12 +435,24 @@ def integration_status() -> list[dict[str, str]]:
 
 def uninstall_integrations() -> IntegrationResult:
     manifest = _load_manifest(require_compatible=True)
+    specs = artifact_specs()
     remaining = []
     changed = 0
     conflicts = 0
     for entry in manifest.get("artifacts", []):
+        if not isinstance(entry, dict):
+            conflicts += 1
+            remaining.append(entry)
+            print("! Preserved invalid manifest entry", file=sys.stderr)
+            continue
         path = entry.get("path", "")
         installed_hash = entry.get("sha256", "")
+        if _manifest_entry_spec(entry, specs) is None:
+            conflicts += 1
+            remaining.append(entry)
+            label = _short(path) if isinstance(path, str) and path else "<invalid entry>"
+            print(f"! Preserved unrecognized {label}", file=sys.stderr)
+            continue
         if not path or not os.path.lexists(path):
             continue
         if os.path.isfile(path) and _sha256(path) == installed_hash:

@@ -4,23 +4,27 @@
 
 本文档解释 handoff 的几个关键设计决策。
 
-## 为什么是一个通用 skill、两个宿主适配
+## 为什么是一个通用 skill、三个宿主适配
 
 Backend 是配置数据，不应为每个模型复制一份 skill。`handoff init` 因此只安装一个
-通用 `handoff` 入口，但 Claude Code 与 Codex 的等待机制不同，需要各自的宿主正文：
+通用 `handoff` 入口，但 Claude Code、Codex 与 Pi 的等待机制不同，需要各自的宿主正文：
 
 | 宿主 | 派发与等待 |
 | --- | --- |
 | Claude Code | 后台 shell；依赖宿主完成通知，不主动轮询 |
 | Codex | 主会话创建 prompt；零上下文 `handoff-runner` 前台等待并只返回 `RESULT=` |
+| Pi | 前台 bash 等待；当前无受管理的后台完成通知或自动续跑机制 |
 
-两端共享 `handoff new`、`run`、`resume`、run ID 与结果文件协议。用户明确指定的
+三个宿主共享 `handoff new`、`run`、`resume`、run ID 与结果文件协议。用户明确指定的
 backend、模型或 pro 层级具有最高优先级；只有未指定目标或明确允许容缺时，宿主才可
 按自己的路由策略选择替代。
 
 安装器使用 `~/.handoff/integrations.json` 记录受管文件与内容摘要。升级只覆盖未被
-用户修改的受管副本；未知文件默认产生冲突，`--force` 也会先备份。这样既能随 CLI
-版本更新协议，又不会用 `handoff-*` 通配符误删自定义 agent。
+用户修改的受管副本；新通用集成的目标冲突可用 `--force` 先备份再替换。
+卸载只接受与当前精确目标及宿主元数据匹配的 manifest 记录；未知、损坏或
+因 `PI_CODING_AGENT_DIR` 变化而迁移的记录会保留并报告冲突。旧 backend-specific
+Skills 仅按 v4.0.1 的精确路径和已发布摘要退役；用户修改版一律保留并阻止
+迁移，不会用 `handoff-*` 通配符处理用户资产。
 
 ## RESULT= 协议
 

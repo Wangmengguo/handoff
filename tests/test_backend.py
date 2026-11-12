@@ -103,3 +103,40 @@ def test_interactive_claude_open_uses_resume_flag_without_print_mode():
     assert build_resume_args(backend, "session-1") == [
         "claude", "--resume", "session-1", "--dangerously-skip-permissions",
     ]
+
+
+def test_opencode_resume_uses_session_command_without_fresh_flags():
+    backend = {
+        "type": "opencode",
+        "command": "opencode",
+        "session_flags": ["run", "--format", "json", "--model", "{model}", "{prompt}"],
+        "continue_id_flags": [
+            "run", "--format", "json", "--model", "{model}",
+            "--session", "{session_id}", "{prompt}",
+        ],
+    }
+
+    assert build_args(backend, "PONG", model="opencode-go/glm-5.3-flash") == [
+        "opencode", "run", "--format", "json", "--model", "opencode-go/glm-5.3-flash", "PONG",
+    ]
+    assert build_args(
+        backend, "again", session_id="ses_123", model="opencode-go/glm-5.3-flash", resume=True,
+    ) == [
+        "opencode", "run", "--format", "json", "--model", "opencode-go/glm-5.3-flash",
+        "--session", "ses_123", "again",
+    ]
+
+
+def test_pi_resume_keeps_model_and_session_id():
+    backend = {
+        "type": "pi", "command": "pi",
+        "session_flags": ["--print", "--mode", "json", "--model", "{model}", "{prompt}"],
+        "continue_id_flags": ["--session-id", "{session_id}"],
+    }
+    assert build_args(
+        backend, "again", session_id="session-123",
+        model="opencode-go/deepseek-v4.1-flash", resume=True,
+    ) == [
+        "pi", "--print", "--mode", "json", "--model",
+        "opencode-go/deepseek-v4.1-flash", "again", "--session-id", "session-123",
+    ]

@@ -20,11 +20,8 @@ ds-cli → handoff 迁移的未完成项（2026-06-11 整理）。已完成的�
 ## 3. 本机切换与旧装置退役
 
 现状（2026-06-11）：`~/.ds-cli` 已被迁移收编进 `~/.handoff`（历史数据完好）；全局 `handoff`
-指向 `~/dev/github/handoff` clone 的 editable 安装；`~/.handoff/config.yaml` 被
-init 重置为模板（旧 opencode 配置在 `config.yaml.bak`，需要的话手动合回，opencode 段落可参考
-docs/configuration.zh-CN.md 的示例）。
+init 重置为模板，DeepSeek 使用官方 API。
 
-- [ ] 把 opencode 配置从 `config.yaml.bak` 合回 `config.yaml`（或填 DEEPSEEK_API_KEY 走官方 API）
 - [ ] 实战验证 Claude 通用 `handoff` skill 的后台通知与结果读取
 - [ ] 实战验证 Codex 通用 `handoff` skill 通过 `handoff-runner` 派发
 - [ ] 验证交互式 codex 重开（`handoff open <codex-seq>` → `codex resume <id>`，从未人工测过）

@@ -69,17 +69,24 @@ handoff integrations [status|install|repair|uninstall] [--force]
 handoff protocol-version
 ```
 
-创建 `~/.handoff/config.yaml`（仅在不存在时），并安装三个受管集成：
+创建 `~/.handoff/config.yaml`（仅在不存在时），并安装四个受管集成：
 
 | 宿主 | 目标路径 | 作用 |
 | --- | --- | --- |
 | Claude Code | `~/.claude/skills/handoff/SKILL.md` | 后台 shell 宿主适配 |
+| Pi | `${PI_CODING_AGENT_DIR:-~/.pi/agent}/skills/handoff/SKILL.md` | 前台 bash 宿主适配 |
 | Codex | `~/.codex/skills/handoff/SKILL.md` | 强制调用 runner 的宿主适配 |
 | Codex | `~/.codex/agents/handoff-runner.toml` | 零上下文执行与等待 |
 
 安装状态记录在 `~/.handoff/integrations.json`。默认不覆盖无法确认所有权的文件；
-`--force` 会先生成 `.handoff.bak` 再替换。只会精确退役旧版
-`~/.codex/agents/handoff-ds.toml`，不会按通配符处理用户自己的 agent。
+新通用目标发生冲突时，`--force` 会先生成 `.handoff.bak` 再替换。卸载会
+校验 manifest 的精确目标、宿主、类型、协议版本与摘要格式；未知记录会保留并
+报告冲突。安装后若改变 `PI_CODING_AGENT_DIR`，状态会显示 `path-mismatch`，
+需恢复原设置后卸载，或在检查后手动移开 manifest。
+
+升级仅会按精确路径和已发布摘要退役 v4.0.1 的 backend-specific Skills 及
+`~/.codex/agents/handoff-ds.toml`。用户修改或来源不明的旧 Skill 会保留并阻止
+迁移，不会按通配符处理用户自己的 Skill 或 agent。
 `handoff protocol-version` 输出 CLI/skill/runner 共享的整数协议版本；安装器拒绝修改
 更高、损坏或不兼容版本的 manifest。
 

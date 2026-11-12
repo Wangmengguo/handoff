@@ -1,6 +1,6 @@
 name = "handoff-runner"
 description = "Handoff protocol v1 zero-context launcher. The caller creates the prompt file and sends only BACKEND, PROMPT_FILE, optional CWD, PRO=1, and RESUME_RUN_ID metadata."
-model = "gpt-5.4-mini"
+model = "gpt-5.6-luna"
 model_reasoning_effort = "low"
 
 developer_instructions = """

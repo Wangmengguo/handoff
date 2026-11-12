@@ -12,6 +12,7 @@ from cli.runtime_info import (
     process_group_alive,
     process_start_token,
     reconcile_running_runs,
+    scan_jsonl_usage,
     update_runtime_info,
     usage_from_json_line,
 )
@@ -70,6 +71,43 @@ def test_codex_cached_input_tokens_are_cache_read():
     assert usage["reasoning_output_tokens"] == 2
     assert format_usage_value(usage) == "100/9/40"
     assert "reasoning 2" in format_usage_detail_value(usage)
+
+
+def test_opencode_step_finish_usage():
+    line = json.dumps({
+        "type": "step_finish",
+        "part": {
+            "cost": 0.02,
+            "tokens": {
+                "input": 10, "output": 5, "reasoning": 2,
+                "cache": {"read": 7, "write": 3},
+            },
+        },
+    })
+
+    usage, is_final = usage_from_json_line(line, "opencode")
+
+    assert is_final is True
+    assert usage == {
+        "turns": 1, "input_tokens": 10, "output_tokens": 5,
+        "reasoning_output_tokens": 2, "cache_read_input_tokens": 7,
+        "cache_creation_input_tokens": 3, "cost_usd": 0.02,
+    }
+
+
+def test_usage_scan_recognizes_backend_aliases_and_accumulates_turns(tmp_path):
+    path = tmp_path / "events.jsonl"
+    events = [
+        {"type": "message_end", "message": {"role": "assistant", "usage": {"input": 4, "output": 1}}},
+        {"type": "message_end", "message": {"role": "assistant", "usage": {"input": 6, "output": 2}}},
+    ]
+    path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+
+    usage = scan_jsonl_usage(str(path), "go-deepseek")
+
+    assert usage["turns"] == 2
+    assert usage["input_tokens"] == 10
+    assert usage["output_tokens"] == 3
 
 
 def test_accumulate_turn_merges_all_token_fields():

@@ -182,8 +182,9 @@ def build_args(
     args = [command]
 
     is_codex = backend_type(backend) == "codex"
+    uses_separate_continue_command = backend_type(backend) in ("codex", "opencode")
 
-    if is_codex and resume and session_id:
+    if uses_separate_continue_command and resume and session_id:
         for flag in backend.get("continue_id_flags", []):
             resolved = _resolve_env_val(flag, ctx)
             if resolved:

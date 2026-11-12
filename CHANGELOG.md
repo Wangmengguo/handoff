@@ -2,14 +2,30 @@
 
 ## [Unreleased]
 
+- 新增受管 Pi 通用 `handoff` skill；Pi 使用前台 bash 等待，因为当前没有受管理的后台完成通知或自动续跑机制。
+- 新增默认 `go-deepseek` 路由，通过 Pi 复用 OpenCode Go 登录态；同时保留
+  需要独立 token 的 DeepSeek 官方 API 路由。
+- Codex `handoff-runner` 改用 ChatGPT 账户可用的 `gpt-5.6-luna`，避免在
+  handoff 命令启动前因不支持 `gpt-5.4-mini` 而失败。
+- `deepseek` backend 改为直连 DeepSeek 官方 Anthropic 兼容端点，默认与
+  `--pro` 均使用 `deepseek-flash`（DeepSeek V4.1 Flash）。
 - 将 backend-specific skills 收敛为 Claude Code / Codex 各一个通用
   `handoff` skill；Codex 固定通过受管 `handoff-runner` 等待任务。
 - `handoff init` 改用 `~/.handoff/integrations.json` 管理安装所有权；新增
   `handoff integrations status|install|repair|uninstall`，冲突默认不覆盖，
   强制修复前先备份。
+- 集成卸载现在会严格校验 manifest 中的目标路径、宿主、类型、
+  协议版本和摘要格式；未知或损坏记录会保留并报告冲突，不再可能
+  根据被篡改的 manifest 删除任意用户文件。
+- Pi 集成遵循 `PI_CODING_AGENT_DIR`；环境变量在安装后改变时进入
+  `path-mismatch` 安全阻塞状态，不会遗忘或删除旧目录中的 Skill。
+- 升级时会按精确旧路径和已发布摘要退役 v4.0.1 的 backend-specific
+  Skills；用户修改或来源不明的旧文件会保留并阻止迁移。
+- `protocol-version` 等短命令不再启动 PyPI 版本检查线程，避免解释器
+  退出时与 daemon 网络线程竞态导致的偶发崩溃。
 - 用户显式指定的 backend、模型或 pro 层级成为硬约束；仅在未指定目标或明确
   允许容缺时才可自动选择替代。
-- backend 可配置唯一 `run_id_code`，消除多个 `go-*` / `grok*` 名称前缀的
+- backend 可配置唯一 `run_id_code`，消除多个相似 backend 名称前缀的
   prompt 归属歧义。
 - 保留按目标 cwd 加载 `.env`、跨项目凭据隔离和 verbose 敏感值遮蔽；新建的
   config、prompt、result、日志和运行目录默认仅当前用户可读写。
