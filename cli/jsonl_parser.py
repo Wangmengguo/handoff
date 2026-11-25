@@ -210,15 +210,127 @@ def format_event_for_stream(event: ParsedEvent) -> str | None:
     return text or None
 
 
+def _assistant_message_text(obj: dict) -> str:
+    """Merge every `text` block of ONE `assistant` message, verbatim.
+
+    Claude may split a single answer into several `text` blocks inside the same
+    message (`[{"type":"text","text":"first "}, ...]`).  They belong to the
+    same turn, so they are concatenated in order.  Whitespace-only blocks are
+    kept as separators (`["hello", " ", "world"]` → `"hello world"`); only a
+    message whose merged text is entirely blank yields "" and therefore leaves
+    the previous candidate untouched (that is what keeps the opus-5-5 trailing
+    `thinking` block from wiping the answer).
+    """
+    message = obj.get("message")
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in content:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            continue
+        text = block.get("text")
+        if isinstance(text, str):
+            # Keep the raw block: whitespace-only blocks are legitimate
+            # separators inside a single message (`["hello", " ", "world"]`).
+            parts.append(text)
+    joined = "".join(parts)
+    return joined if joined.strip() else ""
+
+
+class ClaudeTurnReducer:
+    """Single source of truth for a claude stream-json turn outcome.
+
+    Both `ClaudeStreamParser` (live run) and `extract_result` (post-hoc JSONL
+    replay) feed lines through this reducer, so the two code paths can never
+    disagree.
+
+    Rules:
+      * `assistant` line with text blocks: merge this message's blocks and make
+        it the current run of assistant text (`last_assistant_text`).
+      * `result` line (success: `subtype == "success"` and not `is_error`):
+        success; `result_text = result` when the payload is non-empty, otherwise
+        the last assistant text *before this terminal event*, overriding any
+        older `result_text`.
+      * `result` line (failure: `is_error` true or `subtype != "success"`):
+        failure; `result_text = result or None`, so a stale success never
+        survives.
+      * Assistant text arriving *after* a terminal event updates only the
+        candidate for a possible later terminal event; it never rewrites the
+        already-locked `result_text`.
+      * Every terminal event consumes the candidate, so a later empty success
+        can never reuse text that belonged to an earlier turn.
+
+    The last terminal event always wins.
+    """
+
+    __slots__ = ("result_text", "result_is_error", "last_assistant_text")
+
+    def __init__(self) -> None:
+        self.result_text: str | None = None
+        self.result_is_error = False
+        self.last_assistant_text: str | None = None
+
+    def feed_line(self, line: str) -> None:
+        line = line.strip()
+        if not line.startswith("{"):
+            return
+        try:
+            obj = json.loads(line)
+        except (ValueError, TypeError):
+            return
+        self.feed_object(obj)
+
+    def feed_object(self, obj: object) -> None:
+        if not isinstance(obj, dict):
+            return
+        etype = obj.get("type")
+        if etype == "assistant":
+            text = _assistant_message_text(obj)
+            if text:
+                self.last_assistant_text = text
+        elif etype == "result":
+            self._apply_result(obj)
+
+    def _apply_result(self, obj: dict) -> None:
+        subtype = obj.get("subtype", "")
+        is_error = bool(obj.get("is_error", False))
+        payload = obj.get("result", "")
+        if not isinstance(payload, str):
+            payload = ""
+        if subtype == "success" and not is_error:
+            self.result_is_error = False
+            self.result_text = payload or self.last_assistant_text
+        else:
+            self.result_is_error = True
+            self.result_text = payload or None
+        # A terminal event consumes the candidate run of assistant text: a
+        # later empty-success terminal may only use assistant text produced
+        # after this point, never the text that belonged to an earlier turn.
+        self.last_assistant_text = None
+
+    def final_result(self) -> str | None:
+        """Return the final text for a successful turn, else None."""
+        if self.result_is_error:
+            return None
+        return self.result_text
+
+
 def extract_result(jsonl_path: str) -> str | None:
-    """Return the last successful result text from a JSONL file."""
+    """Return the final successful text of a claude stream-json JSONL file.
+
+    Uses the same `ClaudeTurnReducer` as the live `ClaudeStreamParser`, so the
+    CLI and any post-hoc replay always agree: the last terminal `result` event
+    decides the outcome.  A failed or truncated run returns None even if an
+    earlier turn produced text.
+    """
+    reducer = ClaudeTurnReducer()
     try:
         with open(jsonl_path, "r", encoding="utf-8") as handle:
-            last_result = None
-            events, _ = read_events(handle)
-            for event in events:
-                if event.kind == "result_text":
-                    last_result = event.text
-            return last_result
+            for line in handle:
+                reducer.feed_line(line)
     except FileNotFoundError:
         return None
+    return reducer.final_result()

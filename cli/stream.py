@@ -26,7 +26,12 @@ import subprocess
 import signal
 import datetime
 from .core import open_private_text
-from .jsonl_parser import extract_result, format_event_for_stream, parse_jsonl_line
+from .jsonl_parser import (
+    ClaudeTurnReducer,
+    extract_result,
+    format_event_for_stream,
+    parse_jsonl_line,
+)
 from .runtime_info import (
     merge_usage,
     process_start_token,
@@ -43,38 +48,67 @@ def _now_ts() -> str:
 
 class ClaudeStreamParser:
     """Parses claude stream-json output. Faithful port of the original
-    execute_run loop: same event handling, same pending/dedupe semantics."""
+    execute_run loop: same event handling, same pending/dedupe semantics.
+
+    Turn outcome (result_text / result_is_error) is owned by the shared
+    `ClaudeTurnReducer`, the exact reducer `extract_result()` replays with, so a
+    live run and a post-hoc JSONL scan can never disagree."""
 
     def __init__(self):
-        self.result_text = None
-        self.result_is_error = False
+        self._turn = ClaudeTurnReducer()
         self.session_id = None
         self.usage = {}
         self._last_ts = ""
         self._last_plan = ""
         self._pending = None  # (ts, plan_text)
 
+    @property
+    def result_text(self):
+        return self._turn.result_text
+
+    @result_text.setter
+    def result_text(self, value):
+        self._turn.result_text = value
+
+    @property
+    def result_is_error(self):
+        return self._turn.result_is_error
+
+    @result_is_error.setter
+    def result_is_error(self, value):
+        self._turn.result_is_error = value
+
     def feed(self, line: str) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
-        if not line.startswith("{"):
+        # Normalize exactly like `extract_result` does, so indented JSONL (e.g.
+        # captured through a PTY) reaches the reducer and the usage scanner.
+        stripped = line.strip()
+        if not stripped.startswith("{"):
             return out
 
-        usage, _is_final = usage_from_json_line(line, "claude")
+        # The reducer decides the final (result_text, result_is_error) pair:
+        # per-message text merging, empty-success fallback, and last-terminal-
+        # wins.  Display events are still derived from parse_jsonl_line below.
+        self._turn.feed_line(stripped)
+
+        usage, _is_final = usage_from_json_line(stripped, "claude")
         if usage:
             self.usage = merge_usage(self.usage, usage)
 
-        events = parse_jsonl_line(line, self._last_ts)
+        events = parse_jsonl_line(stripped, self._last_ts)
         for event in events:
             if event.ts:
                 self._last_ts = event.ts
 
-            if event.kind == "result":
+            if event.kind in ("result", "result_text"):
+                # terminal / payload lines carry no progress text of their own
                 self._pending = None
                 continue
 
-            if event.kind == "result_text" and event.text:
+            if event.kind in ("error", "error_text"):
+                # surface any pending progress, then drop it
+                self._flush(out)
                 self._pending = None
-                self.result_text = event.text
                 continue
 
             plan_text = format_event_for_stream(event)
@@ -450,7 +484,10 @@ def execute_run(
     ):
         finish_success(parser.result_text)
 
-    if backend_type == "claude":
+    # Claude file replay is only a safety net for a stream that ended without a
+    # usable parser state.  It must never resurrect a failed run: when the last
+    # terminal event was an error there is no successful result to report.
+    if backend_type == "claude" and not parser.result_is_error:
         result = extract_result(jsonl_path)
         if result:
             finish_success(result)
