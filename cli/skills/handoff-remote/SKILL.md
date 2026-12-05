@@ -19,13 +19,19 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 
 ## 标准五步闭环工作流
 
-### 1. 先查现状再定型
-- 开局先调用 `remote_workspace_list` 和 `remote_git_diff(cwd, stat_only=True)`，确认仓库干净程度与最新分支。
-- 若存在跨任务状态（`remote_workflow_state(cwd, action="read")`），优先判断是接着上一轮 `resume` 还是开启新任务。
-- 制定清晰方案：**核心 Data Shape、边界条件、可改路径、禁碰路径、以及明确的本地验证命令**。
+### 1. 状态确认与只读侦察（Recon）
+- 开局先调用 `remote_workspace_list`、`remote_git_diff(cwd, stat_only=True)` 与 `remote_workflow_state(cwd, action="read")`，确认仓库干净程度、最新分支及是否存在可续接的跨对话任务。
+- **先侦察、禁盲猜**：面对新需求、陌生仓库或跨模块改动时，**禁止凭想象盲猜文件路径和数据结构**。必须先调用 `remote_handoff_run(backend="pi", cwd=..., slug="recon", prompt=...)` 派一单**只读侦察**：
+  - 明确要求 `pi` **严禁修改任何文件**；
+  - 要求其利用本地检索查清：相关文件精确路径、核心类型与函数签名、既有可复用 helper、以及现有测试命令，整理为精简结构化摘要返回；
+  - 记录返回的 `run_id` 作为后续实施共用的 `pi_first_run_id`，并用 `remote_handoff_status` + `remote_handoff_result` 收回侦察报告。
+- **跳过条件**：仅当用户已给出精确文件路径与完整上下文、或处于已知 `file:line` 的小修轮次时，才可跳过侦察直接进入第 2 步。
 
-### 2. 派发 `pi` 实施（异步）
-- 调用 `remote_handoff_run(backend="pi", cwd=..., slug=..., prompt=...)`，把工程约束和验证命令写清，记录返回的 `pi_first_run_id`。
+### 2. Neon 定型并唤醒 `pi` 实施
+- 基于第 1 步侦察到的真实代码事实制定清晰方案：**核心 Data Shape、边界条件、可改路径、禁碰路径、以及明确的本地验证命令**。
+- **复用侦察上下文直接开写**：
+  - 若刚执行过只读侦察，直接调用 `remote_handoff_resume(first_run_id=pi_first_run_id, slug="impl", prompt=...)` 唤醒刚才已读过代码的同一个 `pi` 会话动手实施（无需重新读文件）；
+  - 若跳过了侦察，则调用 `remote_handoff_run(backend="pi", cwd=..., slug="impl", prompt=...)` 并记录 `pi_first_run_id`。
 - 循环调用 `remote_handoff_status(run_id, wait_seconds=20)` 直到终态，然后调 `remote_handoff_result` + `remote_git_diff` **亲眼核对实际改动**（不轻信自述）。
 
 ### 3. 派发 `codex` 只读对抗审阅
@@ -40,6 +46,6 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 - 若有必须修复的问题：调用 `remote_handoff_resume(first_run_id=pi_first_run_id, prompt=...)` 带着你的精确裁决唤醒原来的 `pi` 会话继续修改。
 
 ### 5. 铁律与熔断保护
-- **最多 3 轮熔断**：`Pi <-> Codex` 最多自动循环 **3 轮**（`round >= 3` 仍未过审时强制停止并汇报人工在 Rex 中接管）。
+- **最多 3 轮熔断**：`Pi 实施 <-> Codex 审阅` 最多自动循环 **3 轮**（第 1 步只读侦察不计入修复轮次；`round >= 3` 仍未过审时强制停止并汇报人工在 Rex 中接管）。
 - **二连败先探针**：同一根因连续修改 2 次未过验收，第 3 轮禁止硬改业务代码，必须派 `pi` 先做最小观测/假设证伪实验。
 - **生产部署门禁**：涉及正式上线、`git push` 主分支、数据库破坏性变更或系统级服务重启时，默认停在“代码与测试就绪”状态，明确请求人类确认后再执行。
