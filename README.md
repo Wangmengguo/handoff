@@ -215,3 +215,4 @@ The env block is entirely yours — every key=value you set is exported before t
 - **[CLI reference (Chinese) →](docs/cli-reference.zh-CN.md)** — full usage of `run` / `resume` / `list` / `tail` / `env` / `init`, run-id encoding, on-disk file layout.
 - **[Configuration (Chinese) →](docs/configuration.zh-CN.md)** — mechanism vs data layers, env block, `${ENV}` interpolation, include, custom backends.
 - **[Design notes (Chinese) →](docs/design.zh-CN.md)** — skill installation, execution strategy, and the RESULT= protocol.
+- **[Remote MCP & multi-account guide (Chinese) →](docs/handoff-remote.zh-CN.md)** — StreamableHTTP + OAuth 2.0 gateway for Gemini Web / Task orchestration and switching Google accounts seamlessly.

@@ -208,3 +208,4 @@ env 块完全由你定义——你设的每个 key=value 都会在拉起 CLI 前
 - **[命令参考 →](docs/cli-reference.zh-CN.md)** — `run` / `resume` / `list` / `tail` / `env` / `init` 全部用法，run id 编码与落盘文件布局。
 - **[配置文档 →](docs/configuration.zh-CN.md)** — 机制与数据两层、env 块、`${ENV}` 插值、include、自定义后端。
 - **[设计说明 →](docs/design.zh-CN.md)** — skill 安装、执行策略与 RESULT= 协议细节。
+- **[Remote MCP 远程闭环与多账号切换指南 →](docs/handoff-remote.zh-CN.md)** — 通过 Cloudflare Tunnel + OAuth 2.0 接入 Gemini Web / Task（Neon），以及家庭组多账号无缝接力清单。
