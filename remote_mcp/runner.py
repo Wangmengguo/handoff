@@ -10,6 +10,7 @@ import subprocess
 import time
 from typing import Any
 
+import cli
 from cli.core import find_run, get_db, open_private_text, task_paths
 from .config import (
     RemoteConfig,
@@ -466,3 +467,29 @@ def workflow_state(
         return {"cwd": clean_cwd, "exists": True, "state": current}
 
     raise ValidationError(f"unknown workflow_state action: {action}")
+
+
+def read_skill_guide() -> dict[str, Any]:
+    """Read cli/skills/handoff-remote/SKILL.md and return its body text."""
+    skill_path = os.path.join(
+        os.path.dirname(os.path.abspath(cli.__file__)),
+        "skills",
+        "handoff-remote",
+        "SKILL.md",
+    )
+    if not os.path.isfile(skill_path):
+        raise FileNotFoundError(f"handoff-remote skill file not found: {skill_path}")
+    with open(skill_path, encoding="utf-8") as f:
+        raw = f.read()
+
+    body = raw
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        if len(parts) == 3:
+            body = parts[2].lstrip("\r\n")
+
+    return {
+        "skill_name": "handoff-remote",
+        "source": skill_path,
+        "guide": body,
+    }

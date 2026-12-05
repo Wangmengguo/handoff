@@ -48,8 +48,9 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
         name="handoff-remote",
         instructions=(
             "Remote asynchronous orchestrator for local coding agents (pi, codex) "
-            "via handoff and Rex. Never assume synchronous completion: dispatch, "
-            "poll status (wait_seconds <= 25), then read result.md and git diff."
+            "via handoff and Rex. Call `remote_skill_guide` first if you have not read "
+            "the workflow protocol in this session. Never assume synchronous completion: "
+            "dispatch, poll status (wait_seconds <= 25), then read result.md and git diff."
         ),
         auth_server_provider=provider,
         auth=auth_settings,
@@ -94,6 +95,14 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
                 status_code=401,
             )
         return RedirectResponse(url=target, status_code=302, headers={"Cache-Control": "no-store"})
+
+    @mcp.tool()
+    def remote_skill_guide() -> str:
+        """Return the authoritative handoff-remote orchestration protocol (Neo -> Pi -> Codex -> Resume Pi)."""
+        try:
+            return _json_text(runner.read_skill_guide())
+        except Exception as exc:
+            return _err_text(exc)
 
     @mcp.tool()
     def remote_workspace_list() -> str:

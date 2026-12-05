@@ -219,6 +219,7 @@ def test_oauth_pkce_and_mcp_tools_over_public_host(tmp_path):
             payload = tools_res.json()
         tool_names = {t["name"] for t in payload["result"]["tools"]}
         assert {
+            "remote_skill_guide",
             "remote_workspace_list",
             "remote_handoff_run",
             "remote_handoff_resume",
@@ -312,3 +313,11 @@ def test_cli_init_and_check(tmp_path, monkeypatch):
 
     rc_check = rcli.main(["check", "--config", str(cfg_file)])
     assert rc_check == 0
+
+
+def test_read_skill_guide():
+    guide_data = runner.read_skill_guide()
+    assert guide_data["skill_name"] == "handoff-remote"
+    assert not guide_data["guide"].startswith("---")
+    assert "remote_handoff_run" in guide_data["guide"]
+    assert "remote_handoff_resume" in guide_data["guide"]
