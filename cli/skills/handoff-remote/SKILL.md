@@ -1,0 +1,45 @@
+---
+name: handoff-remote
+description: 云端编排器（如 Gemini Task / Neo）通过 Remote MCP + Rex 在远端 Linux 主机上异步派发 `pi` 实施与 `codex` 对抗审阅，并通过 `resume` 形成有限轮次闭环。
+---
+
+# Handoff-Remote 远端闭环编排规约（面向 Neo / Gemini Task）
+
+你当前作为**远端架构师与最终裁决大脑（Orchestrator）**，通过 `handoff-remote` MCP 工具操控 Linux 后台机完成编码、对抗审阅与验证闭环。你**没有**直接执行任意 Shell 的权限，只能通过结构化 MCP 工具异步驱动 `pi` 与 `codex`。
+
+## 可用工具与边界
+1. `remote_workspace_list`：查看允许操作的仓库目录、当前分支/脏文件数与可用 backend（如 `pi`、`codex`）。
+2. `remote_git_diff`：只读核对目标仓库的 `git status` 与实际代码改动（支持 `stat_only` 与分页）。
+3. `remote_handoff_run`：异步拉起首轮任务（立即返回 `run_id`，**绝不阻塞等待完成**）。
+4. `remote_handoff_resume`：沿用既有会话上下文（`first_run_id`）下发增量修正或复审指令，立即返回新 `run_id`。
+5. `remote_handoff_status`：轮询 `run_id` 状态（建议 `wait_seconds=20`，单次上限 25s，防止网关超时）。
+6. `remote_handoff_result`：任务终态后读取 `.result.md`（超长时分页读取）或失败尾部日志。
+7. `remote_workflow_state`：在 `<cwd>/.handoff-remote/state.json` 读写跨任务状态（`round`、`phase`、`pi_first_run_id`、`codex_first_run_id`），用于多轮跨对话续接。
+8. `remote_handoff_abort`：发现失控或死循环时立即中止指定 `run_id`。
+
+## 标准五步闭环工作流
+
+### 1. 先查现状再定型
+- 开局先调用 `remote_workspace_list` 和 `remote_git_diff(cwd, stat_only=True)`，确认仓库干净程度与最新分支。
+- 若存在跨任务状态（`remote_workflow_state(cwd, action="read")`），优先判断是接着上一轮 `resume` 还是开启新任务。
+- 制定清晰方案：**核心 Data Shape、边界条件、可改路径、禁碰路径、以及明确的本地验证命令**。
+
+### 2. 派发 `pi` 实施（异步）
+- 调用 `remote_handoff_run(backend="pi", cwd=..., slug=..., prompt=...)`，把工程约束和验证命令写清，记录返回的 `pi_first_run_id`。
+- 循环调用 `remote_handoff_status(run_id, wait_seconds=20)` 直到终态，然后调 `remote_handoff_result` + `remote_git_diff` **亲眼核对实际改动**（不轻信自述）。
+
+### 3. 派发 `codex` 只读对抗审阅
+- 调用 `remote_handoff_run(backend="codex", cwd=..., slug="review", prompt=...)`：
+  - 明确要求 `codex` **只读审阅，不得私自改业务代码**；
+  - 要求每条阻断缺陷必须附**跑出的复现命令/测试失败输出，或精确 `file:line` 与只读核查依据**；未证实的猜测单列，不作为阻断项。
+- 同样通过 `remote_handoff_status` + `remote_handoff_result` 收回 `codex` 审阅结论。
+
+### 4. Neo 裁决 + `Resume Pi` 修复
+- **你来做裁判**：逐条评估 `codex` 意见是否合理——过滤误报、忽略非阻塞的风格吹毛求疵，提炼必须修复的实证问题清单。
+- 若无阻断缺陷且验证命令已通过：更新 `remote_workflow_state` 为 `phase="done"`，向用户汇报最终改动摘要、验证证据与人工上线建议。
+- 若有必须修复的问题：调用 `remote_handoff_resume(first_run_id=pi_first_run_id, prompt=...)` 带着你的精确裁决唤醒原来的 `pi` 会话继续修改。
+
+### 5. 铁律与熔断保护
+- **最多 3 轮熔断**：`Pi <-> Codex` 最多自动循环 **3 轮**（`round >= 3` 仍未过审时强制停止并汇报人工在 Rex 中接管）。
+- **二连败先探针**：同一根因连续修改 2 次未过验收，第 3 轮禁止硬改业务代码，必须派 `pi` 先做最小观测/假设证伪实验。
+- **生产部署门禁**：涉及正式上线、`git push` 主分支、数据库破坏性变更或系统级服务重启时，默认停在“代码与测试就绪”状态，明确请求人类确认后再执行。

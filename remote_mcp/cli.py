@@ -1,0 +1,137 @@
+"""CLI entrypoint (`handoff-remote-mcp`) for initializing, checking, and serving."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import shutil
+import sys
+
+from .config import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    DEFAULT_REMOTE_CONFIG_PATH,
+    DEFAULT_REX_SESSION,
+    RemoteConfig,
+    hash_password,
+    load_remote_config,
+    save_remote_config,
+)
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    password = os.environ.get("HANDOFF_REMOTE_PASSWORD") or ""
+    if not password:
+        if args.password_stdin:
+            password = sys.stdin.read().strip()
+        else:
+            p1 = getpass.getpass("Admin password for OAuth login: ")
+            p2 = getpass.getpass("Confirm admin password: ")
+            if p1 != p2:
+                print("error: passwords do not match", file=sys.stderr)
+                return 2
+            password = p1
+    if not password:
+        print("error: password must not be empty", file=sys.stderr)
+        return 2
+
+    allowed_cwds = [os.path.abspath(os.path.expanduser(p)) for p in (args.allowed_cwd or [])]
+    if not allowed_cwds:
+        allowed_cwds = [os.path.expanduser("~/projects")]
+
+    cfg = RemoteConfig(
+        listen_host=args.host,
+        listen_port=args.port,
+        public_base_url=(args.public_url or "").rstrip("/"),
+        allowed_cwds=allowed_cwds,
+        allowed_backends=args.backend or ["pi", "codex"],
+        oauth_password_hash=hash_password(password),
+        use_rex=not args.no_rex,
+        rex_session=args.rex_session,
+    )
+    written = save_remote_config(cfg, args.config)
+    print(f"Wrote remote config: {written}")
+    print(f"Listen: http://{cfg.listen_host}:{cfg.listen_port}/mcp")
+    if cfg.public_base_url:
+        print(f"Public MCP URL: {cfg.public_base_url}/mcp")
+    return 0
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    cfg = load_remote_config(args.config)
+    issues: list[str] = []
+    if not cfg.oauth_password_hash:
+        issues.append("oauth.password_hash is empty")
+    if not cfg.allowed_cwds:
+        issues.append("allowed_cwds is empty")
+    for d in cfg.allowed_cwds:
+        if not os.path.isdir(d):
+            issues.append(f"allowed_cwd missing: {d}")
+    if not shutil.which("handoff"):
+        issues.append("`handoff` binary not found on PATH")
+    if cfg.use_rex and not shutil.which("rex"):
+        issues.append("`rex` binary not found on PATH (will fallback to detached Popen)")
+
+    print(f"issuer_url: {cfg.issuer_url}")
+    print(f"listen: {cfg.listen_host}:{cfg.listen_port}")
+    print(f"allowed_cwds: {cfg.allowed_cwds}")
+    print(f"allowed_backends: {cfg.allowed_backends}")
+    print(f"use_rex: {cfg.use_rex} (session={cfg.rex_session})")
+    if issues:
+        for item in issues:
+            print(f"warning/issue: {item}", file=sys.stderr)
+        return 1
+    print("OK")
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+    from .server import build_asgi_app
+
+    cfg = load_remote_config(args.config)
+    app = build_asgi_app(cfg)
+    uvicorn.run(
+        app,
+        host=cfg.listen_host,
+        port=cfg.listen_port,
+        proxy_headers=True,
+        forwarded_allow_ips="127.0.0.1",
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="handoff-remote-mcp")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser("init", help="Create ~/.handoff/remote.yaml with OAuth password hash")
+    p_init.add_argument("--config", default=None, help=f"Config path (default {DEFAULT_REMOTE_CONFIG_PATH})")
+    p_init.add_argument("--host", default=DEFAULT_HOST)
+    p_init.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_init.add_argument("--public-url", default="", help="Public HTTPS base URL via Cloudflare Tunnel")
+    p_init.add_argument("--allowed-cwd", action="append", help="Allowed workspace directory (repeatable)")
+    p_init.add_argument("--backend", action="append", help="Allowed backend name (repeatable)")
+    p_init.add_argument("--rex-session", default=DEFAULT_REX_SESSION)
+    p_init.add_argument("--no-rex", action="store_true")
+    p_init.add_argument("--password-stdin", action="store_true")
+
+    p_check = sub.add_parser("check", help="Validate remote config and runtime binaries")
+    p_check.add_argument("--config", default=None)
+
+    p_serve = sub.add_parser("serve", help="Run the StreamableHTTP + OAuth 2.0 MCP server")
+    p_serve.add_argument("--config", default=None)
+
+    args = parser.parse_args(argv)
+    if args.command == "init":
+        return _cmd_init(args)
+    if args.command == "check":
+        return _cmd_check(args)
+    if args.command == "serve":
+        return _cmd_serve(args)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
