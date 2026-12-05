@@ -98,7 +98,7 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
 
     @mcp.tool()
     def remote_skill_guide() -> str:
-        """Return the authoritative handoff-remote orchestration protocol (Neo -> Pi -> Codex -> Resume Pi)."""
+        """Return the authoritative handoff-remote orchestration protocol (Neon -> Pi -> Codex -> Resume Pi)."""
         try:
             return _json_text(runner.read_skill_guide())
         except Exception as exc:
@@ -137,7 +137,7 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
         slug: str = "resume",
         pro: bool = False,
     ) -> str:
-        """Asynchronously resume an existing handoff session (e.g. feed Neo's arbitration back to pi)."""
+        """Asynchronously resume an existing handoff session (e.g. feed Neon's arbitration back to pi)."""
         try:
             return _json_text(
                 runner.dispatch_resume(cfg, first_run_id=first_run_id, prompt=prompt, slug=slug, pro=pro)
@@ -193,7 +193,7 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
         action: str = "read",
         patch_json: str = "",
     ) -> str:
-        """Read, update, or reset <cwd>/.handoff-remote/state.json for multi-round Neo<->Pi<->Codex tracking."""
+        """Read, update, or reset <cwd>/.handoff-remote/state.json for multi-round Neon<->Pi<->Codex tracking."""
         try:
             patch = json.loads(patch_json) if patch_json.strip() else None
             return _json_text(runner.workflow_state(cfg, cwd=cwd, action=action, patch=patch))

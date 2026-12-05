@@ -1,9 +1,9 @@
 ---
 name: handoff-remote
-description: 云端编排器（如 Gemini Task / Neo）通过 Remote MCP + Rex 在远端 Linux 主机上异步派发 `pi` 实施与 `codex` 对抗审阅，并通过 `resume` 形成有限轮次闭环。
+description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 在远端 Linux 主机上异步派发 `pi` 实施与 `codex` 对抗审阅，并通过 `resume` 形成有限轮次闭环。
 ---
 
-# Handoff-Remote 远端闭环编排规约（面向 Neo / Gemini Task）
+# Handoff-Remote 远端闭环编排规约（面向 Neon / Gemini Task）
 
 你当前作为**远端架构师与最终裁决大脑（Orchestrator）**，通过 `handoff-remote` MCP 工具操控 Linux 后台机完成编码、对抗审阅与验证闭环。你**没有**直接执行任意 Shell 的权限，只能通过结构化 MCP 工具异步驱动 `pi` 与 `codex`。
 
@@ -34,7 +34,7 @@ description: 云端编排器（如 Gemini Task / Neo）通过 Remote MCP + Rex �
   - 要求每条阻断缺陷必须附**跑出的复现命令/测试失败输出，或精确 `file:line` 与只读核查依据**；未证实的猜测单列，不作为阻断项。
 - 同样通过 `remote_handoff_status` + `remote_handoff_result` 收回 `codex` 审阅结论。
 
-### 4. Neo 裁决 + `Resume Pi` 修复
+### 4. Neon 裁决 + `Resume Pi` 修复
 - **你来做裁判**：逐条评估 `codex` 意见是否合理——过滤误报、忽略非阻塞的风格吹毛求疵，提炼必须修复的实证问题清单。
 - 若无阻断缺陷且验证命令已通过：更新 `remote_workflow_state` 为 `phase="done"`，向用户汇报最终改动摘要、验证证据与人工上线建议。
 - 若有必须修复的问题：调用 `remote_handoff_resume(first_run_id=pi_first_run_id, prompt=...)` 带着你的精确裁决唤醒原来的 `pi` 会话继续修改。
