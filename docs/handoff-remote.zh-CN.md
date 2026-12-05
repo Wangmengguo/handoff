@@ -29,7 +29,7 @@ Linux 后台机 (127.0.0.1:8798)
 ### 2.1 安装 `handoff-cli[remote]`
 
 ```bash
-git clone -b agent/handoff-v4-integration https://github.com/Wangmengguo/handoff.git ~/.local/share/handoff-src
+git clone https://github.com/Wangmengguo/handoff.git ~/.local/share/handoff-src
 uv tool install --force -e "$HOME/.local/share/handoff-src[remote]"
 ```
 
