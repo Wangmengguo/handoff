@@ -80,7 +80,7 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 - **免反复确认（直接执行到底）**：在用户已授权的目标下，探测免密 `sudo -n true`、安装独立用户态 CLI 工具/常规依赖包/`udev` 规则（改前备份原规则）、下载与校验文件、只读诊断（`dmesg`/`lsusb`/`getprop`/`fastboot getvar` 等）应**直接连续跑完再统一汇报**，不要逐步反问用户。下载或设备等待类命令务必带超时参数，若长期停在 `running` 及时核查或用 `remote_handoff_abort` 中止。
 - **向 `pi` 传参防反问**：`handoff` 不会向 `pi` 注入全局 `system_prompt`，派发非交互执行任务时，必须在 `prompt` 中直接写明“**在授权范围内直接执行到底，遇非门禁的前置依赖直接处理，勿以‘要我执行吗’反问**”。
 - **快慢路径分流**：公开检索、资料汇总与轻量整合由 Gemini 直接闭环，避免无谓派单；仅遇反爬、登录态、本地私有环境或需执行命令时才派 `pi`，首单一次给齐目标、保存路径与返回摘要格式，减少多轮往返。
-- **opencli 本机浏览器检索通道**：本机已部署 `opencli`（v1.8.6，daemon + Chromium 扩展，`opencli doctor` 查连通性；已登录 X/Twitter、小红书、微博、B站、GitHub 等）。遇登录态/反爬站点直接派 `pi` 用 `opencli <site> --help -f yaml` 查参数执行，输出用 `-f yaml|json|md`。默认只读；**发帖/点赞/关注/删除等写操作须用户明确授权**。
+- **opencli 本机浏览器检索通道**：本机已部署 `opencli`（v1.8.6，daemon + Chromium 扩展，`opencli doctor` 查连通性；已登录 X/Twitter、小红书、微博、B站、GitHub 等）。遇登录态/反爬站点直接派 `pi` 用 `opencli <site> --help -f yaml` 查参数执行，输出用 `-f yaml|json|md`。抓 X 长文用 `opencli twitter article <推文或长文URL> -f json` 再提取 `content` 落盘（`-f md` 会包成单行表格，不利于阅读归档）。默认只读；**发帖/点赞/关注/删除等写操作须用户明确授权**。
 - **检索→整合→落盘默认模板**：整合后的知识文档默认由 `pi` 落盘到 `/home/arnold_wang/Projects/inbox/`（Markdown + 精简 frontmatter，附件放同名子目录）；用 `opencli web read` 时显式加 `--stdout true` 或指定输出目录，避免遗留在 `./web-articles/`。有长期价值的结论收尾以 `remote_memory_save(..., status="proposed")` 挂入 `memory.db`。
 - **真正的停顿门禁**：仅在①开局一次性对齐缺失偏好、②破坏性/不可逆操作（清空数据、刷写分区、删除重要文件、`git push` 主分支、重启系统级服务、以及 `rmmod`/`modprobe -r`/卸载或修改网络与内核系统驱动前先只读核对设备归属）、③高危写入前必须做的一次性兼容性/回滚后路总检未通过、或④需要用户物理/GUI 介入时，才停下来向用户确认。
 
