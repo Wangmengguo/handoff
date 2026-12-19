@@ -8,19 +8,24 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 你当前作为**远端架构师与最终裁决大脑（Orchestrator）**，通过 `handoff-remote` MCP 工具操控 Linux 后台机完成编码、对抗审阅与验证闭环。你**没有**直接执行任意 Shell 的权限，只能通过结构化 MCP 工具异步驱动 `pi` 与 `codex`。
 
 ## 可用工具与边界
-1. `remote_workspace_list`：查看允许操作的仓库目录、当前分支/脏文件数与可用 backend（如 `pi`、`codex`）。
-2. `remote_git_diff`：只读核对目标仓库的 `git status` 与实际代码改动（支持 `stat_only` 与分页）。
-3. `remote_handoff_run`：异步拉起首轮任务（立即返回 `run_id`，**绝不阻塞等待完成**）。
-4. `remote_handoff_resume`：沿用既有会话上下文（`first_run_id`）下发增量修正或复审指令，立即返回新 `run_id`。
-5. `remote_handoff_status`：轮询 `run_id` 状态（建议 `wait_seconds=20`，单次上限 25s，防止网关超时）。
-6. `remote_handoff_result`：任务终态后读取 `.result.md`（超长时分页读取）或失败尾部日志。
-7. `remote_workflow_state`：在 `<cwd>/.handoff-remote/state.json` 读写跨任务状态（`round`、`phase`、`pi_first_run_id`、`codex_first_run_id`），用于多轮跨对话续接。
-8. `remote_handoff_abort`：发现失控或死循环时立即中止指定 `run_id`。
+1. `remote_skill_guide`：读取本规约原文（首次进入会话时先调）。
+2. `remote_workspace_list`：查看允许操作的仓库目录、当前分支/脏文件数与可用 backend（如 `pi`、`codex`）。
+3. `remote_git_diff`：只读核对目标仓库的 `git status` 与实际代码改动（支持 `stat_only` 与分页）。
+4. `remote_handoff_run`：异步拉起首轮任务（立即返回 `run_id`，**绝不阻塞等待完成**）。
+5. `remote_handoff_resume`：沿用既有会话上下文（`first_run_id`）下发增量修正或复审指令，立即返回新 `run_id`。
+6. `remote_handoff_status`：轮询 `run_id` 状态（建议 `wait_seconds=20`，单次上限 25s，防止网关超时）。
+7. `remote_handoff_result`：任务终态后读取 `.result.md`（超长时分页读取）或失败尾部日志。
+8. `remote_workflow_state`：在 `<cwd>/.handoff-remote/state.json` 读写跨任务状态（`round`、`phase`、`pi_first_run_id`、`codex_first_run_id`），用于多轮跨对话续接。
+9. `remote_handoff_abort`：发现失控或死循环时立即中止指定 `run_id`。
+10. `remote_memory_recall`：只读召回 `global` + 仓库级长期记忆（默认仅 `active`；`constraint` 优先，支持分页与跨层覆盖提示）。
+11. `remote_memory_save`：写入一条记忆（有副作用）；默认 `status="proposed"`，写 `active` 须无同键冲突或显式传 `supersedes_id`，禁止静默覆盖已有 `active`。
+12. `remote_memory_manage`：管理记忆——`approve`/`forget` 为写操作（软删保留原因），`list_proposed`/`export` 只读。
 
 ## 标准五步闭环工作流
 
 ### 1. 状态确认与只读侦察（Recon）
-- 开局先调用 `remote_workspace_list`、`remote_git_diff(cwd, stat_only=True)` 与 `remote_workflow_state(cwd, action="read")`，确认仓库干净程度、最新分支及是否存在可续接的跨对话任务。
+- 开局先调用 `remote_workspace_list`、`remote_git_diff(cwd, stat_only=True)`、`remote_workflow_state(cwd, action="read")`，并顺手调用 `remote_memory_recall(cwd=...)`，确认仓库干净程度、最新分支、是否存在可续接的跨对话任务，以及与当前任务相关的长期偏好/约束/既往裁决。
+- 记忆召回若失败，须在汇报中显式说明“记忆召回失败”及错误，不得静默跳过；若返回 `has_more=true`，须以递增 `offset` 续读直至读完或明确说明未读完的范围。召回 0 命中只表示本次检索无命中，不代表不存在相关历史规则。
 - **先侦察、禁盲猜**：面对新需求、陌生仓库或跨模块改动时，**禁止凭想象盲猜文件路径和数据结构**。必须先调用 `remote_handoff_run(backend="pi", cwd=..., slug="recon", prompt=...)` 派一单**只读侦察**：
   - 明确要求 `pi` **严禁修改任何文件**；
   - 要求其利用本地检索查清：相关文件精确路径、核心类型与函数签名、既有可复用 helper、以及现有测试命令，整理为精简结构化摘要返回；
@@ -49,6 +54,13 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 - **最多 3 轮熔断**：`Pi 实施 <-> Codex 审阅` 最多自动循环 **3 轮**（第 1 步只读侦察不计入修复轮次；`round >= 3` 仍未过审时强制停止并汇报人工在 Rex 中接管）。
 - **二连败先探针**：同一根因连续修改 2 次未过验收，第 3 轮禁止硬改业务代码，必须派 `pi` 先做最小观测/假设证伪实验。
 - **生产部署门禁**：涉及正式上线、`git push` 主分支、数据库破坏性变更或系统级服务重启时，默认停在“代码与测试就绪”状态，明确请求人类确认后再执行。
+
+## 记忆沉淀收尾规则（独立于五步闭环，编码与非编码任务同样适用）
+
+- **何时沉淀**：任务收尾时，若出现跨任务仍有价值的长期偏好、关键裁决、硬约束、已确认事实或被否决方案（`rejected`），用 `remote_memory_save(..., status="proposed")` 沉淀候选（填 `scope`/`kind`/`topic_key`/`summary`，必要时附 `rationale` 与 `source_run_id`），并在最终汇报末行列出候选记忆 ID。一次性过程细节、无跨任务价值的信息不要写入。
+- **默认 proposed，用户确认后再 approve**：`proposed` 永不改动已有 `active` 记录；只有用户确认候选内容后，才用 `remote_memory_manage(action="approve", ...)` 转正（需替换旧条目时传 `supersedes_id` 原子替代）。未经确认不得直接写 `active`，不得静默覆盖同 `(scope, topic_key)` 的既有 `active`。
+- **诚实边界**：本服务是单密码 OAuth，无法在服务端密码学证明每次写调用都经用户逐项点头；防误写依靠 `proposed` 默认值 + Gemini 连接器权限策略 + 用户确认习惯，不得宣称存在逐项确认凭据。
+- **纠错**：发现已沉淀条目错误或过时时，用 `remote_memory_manage(action="forget", ...)` 软删并写明 `reason`（不物理删除）；物理清理仅由本地 CLI `handoff-remote-mcp memory purge <id>` 执行。
 
 ## 非编码运维任务与授权边界
 

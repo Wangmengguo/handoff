@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 import shutil
 import sys
@@ -102,6 +103,34 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_memory(args: argparse.Namespace) -> int:
+    from .config import ValidationError
+    from .memory import manage_memory, purge_memory
+
+    try:
+        cfg = load_remote_config(args.config)
+        if args.memory_command == "purge":
+            if purge_memory(cfg, args.memory_id):
+                print(f"purged: {args.memory_id}")
+                return 0
+            print(f"not found: {args.memory_id}", file=sys.stderr)
+            return 1
+        if args.memory_command == "list":
+            result = manage_memory(cfg, action="list_proposed", cwd=args.cwd)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.memory_command == "export":
+            result = manage_memory(cfg, action="export", cwd=args.cwd)
+            print(result["markdown"], end="" if result["markdown"].endswith("\n") else "\n")
+            if result.get("truncated"):
+                print("warning: memory export truncated at 16000 characters", file=sys.stderr)
+            return 0
+    except (ValidationError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="handoff-remote-mcp")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -123,6 +152,18 @@ def main(argv: list[str] | None = None) -> int:
     p_serve = sub.add_parser("serve", help="Run the StreamableHTTP + OAuth 2.0 MCP server")
     p_serve.add_argument("--config", default=None)
 
+    p_memory = sub.add_parser("memory", help="Manage local memory DB (purge/list/export)")
+    mem_sub = p_memory.add_subparsers(dest="memory_command", required=True)
+    p_mem_purge = mem_sub.add_parser("purge", help="Physically purge one memory by id")
+    p_mem_purge.add_argument("memory_id", metavar="ID")
+    p_mem_purge.add_argument("--config", default=None)
+    p_mem_list = mem_sub.add_parser("list", help="List proposed memories as JSON")
+    p_mem_list.add_argument("--config", default=None)
+    p_mem_list.add_argument("--cwd", default="")
+    p_mem_export = mem_sub.add_parser("export", help="Export active memories as Markdown")
+    p_mem_export.add_argument("--config", default=None)
+    p_mem_export.add_argument("--cwd", default="")
+
     args = parser.parse_args(argv)
     if args.command == "init":
         return _cmd_init(args)
@@ -130,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_check(args)
     if args.command == "serve":
         return _cmd_serve(args)
+    if args.command == "memory":
+        return _cmd_memory(args)
     return 2
 
 

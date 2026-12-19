@@ -228,7 +228,11 @@ def test_oauth_pkce_and_mcp_tools_over_public_host(tmp_path):
             "remote_git_diff",
             "remote_handoff_abort",
             "remote_workflow_state",
+            "remote_memory_recall",
+            "remote_memory_save",
+            "remote_memory_manage",
         }.issubset(tool_names)
+        assert len(tool_names) == 12
 
 
 def test_runner_git_diff_status_result_and_workflow_state(tmp_path, monkeypatch):

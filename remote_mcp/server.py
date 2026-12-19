@@ -1,4 +1,4 @@
-"""MCPServer definition with StreamableHTTP, OAuth 2.0 routes, and 8 remote tools."""
+"""MCPServer definition with StreamableHTTP, OAuth 2.0 routes, and 12 remote tools."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from .config import RemoteConfig, ValidationError
 from .oauth import SingleAdminOAuthProvider, render_login_html
 from . import runner
+from .memory import manage_memory, recall_memories, save_memory
 
 
 def _json_text(data: dict[str, Any]) -> str:
@@ -50,7 +51,9 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
             "Remote asynchronous orchestrator for local coding agents (pi, codex) "
             "via handoff and Rex. Call `remote_skill_guide` first if you have not read "
             "the workflow protocol in this session. Never assume synchronous completion: "
-            "dispatch, poll status (wait_seconds <= 25), then read result.md and git diff."
+            "dispatch, poll status (wait_seconds <= 25), then read result.md and git diff. "
+            "For long-lived preferences/decisions, check `remote_memory_recall` at start "
+            "and save candidates as `proposed` via `remote_memory_save`."
         ),
         auth_server_provider=provider,
         auth=auth_settings,
@@ -197,6 +200,68 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
         try:
             patch = json.loads(patch_json) if patch_json.strip() else None
             return _json_text(runner.workflow_state(cfg, cwd=cwd, action=action, patch=patch))
+        except Exception as exc:
+            return _err_text(exc)
+
+    @mcp.tool()
+    def remote_memory_recall(
+        cwd: str = "",
+        query: str = "",
+        kinds: str = "",
+        include_proposed: bool = False,
+        offset: int = 0,
+        limit: int = 20,
+    ) -> str:
+        """Read-only recall of global + cwd-scoped active memories (constraint first)."""
+        try:
+            return _json_text(
+                recall_memories(
+                    cfg, cwd=cwd, query=query, kinds=kinds,
+                    include_proposed=include_proposed, offset=offset, limit=limit,
+                )
+            )
+        except Exception as exc:
+            return _err_text(exc)
+
+    @mcp.tool()
+    def remote_memory_save(
+        scope: str,
+        kind: str,
+        topic_key: str,
+        summary: str,
+        rationale: str = "",
+        source_run_id: str = "",
+        status: str = "proposed",
+        supersedes_id: str = "",
+    ) -> str:
+        """Write a memory; defaults to proposed (never activates/supersedes), active only without silent overwrite."""
+        try:
+            return _json_text(
+                save_memory(
+                    cfg, scope=scope, kind=kind, topic_key=topic_key, summary=summary,
+                    rationale=rationale, source_run_id=source_run_id, status=status,
+                    supersedes_id=supersedes_id,
+                )
+            )
+        except Exception as exc:
+            return _err_text(exc)
+
+    @mcp.tool()
+    def remote_memory_manage(
+        action: str,
+        memory_id: str = "",
+        supersedes_id: str = "",
+        reason: str = "",
+        cwd: str = "",
+    ) -> str:
+        """Manage memories: approve/forget write; list_proposed/export are read-only."""
+        try:
+            return _json_text(
+                manage_memory(
+                    cfg, action=action, memory_id=memory_id,
+                    supersedes_id=supersedes_id, reason=reason, cwd=cwd,
+                )
+            )
         except Exception as exc:
             return _err_text(exc)
 

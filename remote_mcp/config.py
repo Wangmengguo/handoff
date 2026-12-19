@@ -17,6 +17,7 @@ from cli.core import open_private_text
 
 DEFAULT_REMOTE_CONFIG_PATH = os.path.expanduser("~/.handoff/remote.yaml")
 DEFAULT_OAUTH_DB_PATH = os.path.expanduser("~/.handoff/remote_oauth.db")
+DEFAULT_MEMORY_DB_PATH = os.path.expanduser("~/.handoff/memory.db")
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8788
 DEFAULT_REX_SESSION = "remote-handoff"
@@ -76,6 +77,7 @@ class RemoteConfig:
     allowed_backends: list[str] = field(default_factory=lambda: list(DEFAULT_BACKENDS))
     oauth_password_hash: str = ""
     oauth_db_path: str = DEFAULT_OAUTH_DB_PATH
+    memory_db_path: str = DEFAULT_MEMORY_DB_PATH
     token_ttl_seconds: int = 86_400
     refresh_token_ttl_seconds: int = 2_592_000
     use_rex: bool = True
@@ -114,6 +116,9 @@ def load_remote_config(path: str | None = None) -> RemoteConfig:
         raw: dict[str, Any] = yaml.safe_load(f) or {}
 
     oauth_raw = raw.get("oauth") or {}
+    memory_raw = raw.get("memory") or {}
+    if not isinstance(memory_raw, dict):
+        memory_raw = {}
     clients: list[PreRegisteredClient] = []
     for entry in oauth_raw.get("clients") or []:
         if not isinstance(entry, dict) or not entry.get("client_id"):
@@ -138,6 +143,7 @@ def load_remote_config(path: str | None = None) -> RemoteConfig:
         allowed_backends=allowed_backends,
         oauth_password_hash=str(oauth_raw.get("password_hash") or ""),
         oauth_db_path=os.path.expanduser(str(oauth_raw.get("db_path") or DEFAULT_OAUTH_DB_PATH)),
+        memory_db_path=os.path.expanduser(str(memory_raw.get("db_path") or DEFAULT_MEMORY_DB_PATH)),
         token_ttl_seconds=int(oauth_raw.get("token_ttl_seconds") or 86_400),
         refresh_token_ttl_seconds=int(oauth_raw.get("refresh_token_ttl_seconds") or 2_592_000),
         use_rex=bool(raw.get("use_rex", True)),
@@ -157,6 +163,9 @@ def save_remote_config(cfg: RemoteConfig, path: str | None = None) -> str:
         "allowed_backends": cfg.allowed_backends,
         "use_rex": cfg.use_rex,
         "rex_session": cfg.rex_session,
+        "memory": {
+            "db_path": cfg.memory_db_path,
+        },
         "oauth": {
             "password_hash": cfg.oauth_password_hash,
             "db_path": cfg.oauth_db_path,
