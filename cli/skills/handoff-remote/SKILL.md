@@ -71,6 +71,7 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 - **默认 proposed，用户确认后再 approve**：`proposed` 永不改动已有 `active` 记录；只有用户确认候选内容后，才用 `remote_memory_manage(action="approve", ...)` 转正（需替换旧条目时传 `supersedes_id` 原子替代）。未经确认不得直接写 `active`，不得静默覆盖同 `(scope, topic_key)` 的既有 `active`。
 - **诚实边界**：本服务是单密码 OAuth，无法在服务端密码学证明每次写调用都经用户逐项点头；防误写依靠 `proposed` 默认值 + Gemini 连接器权限策略 + 用户确认习惯，不得宣称存在逐项确认凭据。
 - **纠错**：发现已沉淀条目错误或过时时，用 `remote_memory_manage(action="forget", ...)` 软删并写明 `reason`（不物理删除）；物理清理仅由本地 CLI `handoff-remote-mcp memory purge <id>` 执行。
+- **与 SKILL.md 分工（严禁双写）**：稳定的工作流铁律与工具规范只写 `SKILL.md`；`memory.db` 只存动态偏好、仓库级上下文、阶段性裁决与 `rejected` 方案，已入 `SKILL.md` 的规则不再写入 `memory.db`。
 
 ## 非编码运维任务与授权边界
 
