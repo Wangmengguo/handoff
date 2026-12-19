@@ -245,8 +245,10 @@ def test_oauth_pkce_and_mcp_tools_over_public_host(tmp_path):
             "remote_memory_recall",
             "remote_memory_save",
             "remote_memory_manage",
+            "remote_goal_list",
+            "remote_goal_manage",
         }.issubset(tool_names)
-        assert len(tool_names) == 12
+        assert len(tool_names) == 14
 
 
 def test_runner_git_diff_status_result_and_workflow_state(tmp_path, monkeypatch):

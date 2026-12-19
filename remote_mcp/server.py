@@ -1,4 +1,4 @@
-"""MCPServer definition with StreamableHTTP, OAuth 2.0 routes, and 12 remote tools."""
+"""MCPServer definition with StreamableHTTP, OAuth 2.0 routes, and 14 remote tools."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from .config import RemoteConfig, ValidationError
 from .oauth import SingleAdminOAuthProvider, render_login_html
 from . import runner
+from .goals import list_goals, manage_goal
 from .memory import manage_memory, recall_memories, save_memory
 
 
@@ -53,7 +54,9 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
             "the workflow protocol in this session. Never assume synchronous completion: "
             "dispatch, poll status (wait_seconds <= 10, default 5), then read result.md and git diff. "
             "For long-lived preferences/decisions, check `remote_memory_recall` at start "
-            "and save candidates as `proposed` via `remote_memory_save`."
+            "and save candidates as `proposed` via `remote_memory_save`. "
+            "At start call `remote_goal_list` to reuse an existing Goal; new tasks write "
+            "Goals only via `remote_goal_manage` (never dual-write legacy `remote_workflow_state`)."
         ),
         auth_server_provider=provider,
         auth=auth_settings,
@@ -262,6 +265,50 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
                 manage_memory(
                     cfg, action=action, memory_id=memory_id,
                     supersedes_id=supersedes_id, reason=reason, cwd=cwd,
+                )
+            )
+        except Exception as exc:
+            return _err_text(exc)
+
+    @mcp.tool()
+    def remote_goal_list(
+        cwd: str = "",
+        status: str = "open",
+        offset: int = 0,
+        limit: int = 20,
+    ) -> str:
+        """List short-lived Goals (global + cwd scopes); empty cwd returns all scopes."""
+        try:
+            return _json_text(
+                list_goals(cfg, cwd=cwd, status=status, offset=offset, limit=limit)
+            )
+        except Exception as exc:
+            return _err_text(exc)
+
+    @mcp.tool()
+    def remote_goal_manage(
+        action: str,
+        goal_id: str = "",
+        scope: str = "",
+        title: str = "",
+        next_action: str = "",
+        blocker_reason: str = "",
+        delivery_note: str = "",
+        pi_first_run_id: str = "",
+        codex_first_run_id: str = "",
+        last_run_id: str = "",
+        round: int = -1,
+        reason: str = "",
+    ) -> str:
+        """Manage a Goal: create/update/wait_user/block/done/cancel/reopen."""
+        try:
+            return _json_text(
+                manage_goal(
+                    cfg, action=action, goal_id=goal_id, scope=scope, title=title,
+                    next_action=next_action, blocker_reason=blocker_reason,
+                    delivery_note=delivery_note, pi_first_run_id=pi_first_run_id,
+                    codex_first_run_id=codex_first_run_id, last_run_id=last_run_id,
+                    round=round, reason=reason,
                 )
             )
         except Exception as exc:

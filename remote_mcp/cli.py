@@ -131,6 +131,30 @@ def _cmd_memory(args: argparse.Namespace) -> int:
     return 2
 
 
+def _cmd_goal(args: argparse.Namespace) -> int:
+    from .config import ValidationError
+    from .goals import list_goals, purge_goal
+
+    try:
+        cfg = load_remote_config(args.config)
+        if args.goal_command == "purge":
+            if purge_goal(cfg, args.goal_id):
+                print(f"purged: {args.goal_id}")
+                return 0
+            print(f"not found: {args.goal_id}", file=sys.stderr)
+            return 1
+        if args.goal_command == "list":
+            result = list_goals(
+                cfg, cwd=args.cwd, status=args.status, offset=args.offset, limit=args.limit
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+    except (ValidationError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="handoff-remote-mcp")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -164,6 +188,18 @@ def main(argv: list[str] | None = None) -> int:
     p_mem_export.add_argument("--config", default=None)
     p_mem_export.add_argument("--cwd", default="")
 
+    p_goal = sub.add_parser("goal", help="Manage local goals DB (list/purge)")
+    goal_sub = p_goal.add_subparsers(dest="goal_command", required=True)
+    p_goal_purge = goal_sub.add_parser("purge", help="Physically purge one goal by id")
+    p_goal_purge.add_argument("goal_id", metavar="ID")
+    p_goal_purge.add_argument("--config", default=None)
+    p_goal_list = goal_sub.add_parser("list", help="List goals as JSON")
+    p_goal_list.add_argument("--config", default=None)
+    p_goal_list.add_argument("--cwd", default="")
+    p_goal_list.add_argument("--status", default="open")
+    p_goal_list.add_argument("--offset", type=int, default=0)
+    p_goal_list.add_argument("--limit", type=int, default=20)
+
     args = parser.parse_args(argv)
     if args.command == "init":
         return _cmd_init(args)
@@ -173,6 +209,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_serve(args)
     if args.command == "memory":
         return _cmd_memory(args)
+    if args.command == "goal":
+        return _cmd_goal(args)
     return 2
 
 

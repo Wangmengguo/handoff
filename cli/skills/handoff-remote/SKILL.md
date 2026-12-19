@@ -15,16 +15,18 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 5. `remote_handoff_resume`：沿用既有会话上下文（`first_run_id`）下发增量修正或复审指令，立即返回新 `run_id`。
 6. `remote_handoff_status`：轮询 `run_id` 状态（默认 `wait_seconds=5`，单次上限 10s，防止网关超时）。
 7. `remote_handoff_result`：任务终态后读取 `.result.md`（超长时分页读取）或失败尾部日志。
-8. `remote_workflow_state`：在 `<cwd>/.handoff-remote/state.json` 读写跨任务状态（`round`、`phase`、`pi_first_run_id`、`codex_first_run_id`），用于多轮跨对话续接。
+8. `remote_workflow_state`：在 `<cwd>/.handoff-remote/state.json` 读写跨任务状态（`round`、`phase`、`pi_first_run_id`、`codex_first_run_id`）——**旧机制，仅用于续接历史遗留任务；新任务一律只写 `Goals`，严禁双写**。
 9. `remote_handoff_abort`：发现失控或死循环时立即中止指定 `run_id`。
 10. `remote_memory_recall`：只读召回 `global` + 仓库级长期记忆（默认仅 `active`；`constraint` 优先，支持分页与跨层覆盖提示）。
 11. `remote_memory_save`：写入一条记忆（有副作用）；默认 `status="proposed"`，写 `active` 须无同键冲突或显式传 `supersedes_id`，禁止静默覆盖已有 `active`。
 12. `remote_memory_manage`：管理记忆——`approve`/`forget` 为写操作（软删保留原因），`list_proposed`/`export` 只读。
+13. `remote_goal_list`：只读列出短期 Goals（接力板）；`cwd=""` 返回全部作用域，非空返回 `global` + 归一仓库作用域，支持 `status`（默认 `open`）与分页，并只读联查 `last_run_status`。
+14. `remote_goal_manage`：写 Goals——`create/update/wait_user/block/done/cancel/reopen` 动作驱动状态机（`round` 单调递增）。**新任务一律只写 `Goals`，严禁与旧 `remote_workflow_state` 双写**；旧 `state.json` 仅续接历史遗留任务。
 
 ## 标准五步闭环工作流
 
 ### 1. 状态确认与只读侦察（Recon）
-- 开局先调用 `remote_workspace_list`、`remote_git_diff(cwd, stat_only=True)`、`remote_workflow_state(cwd, action="read")`，并顺手调用 `remote_memory_recall(cwd=...)`，确认仓库干净程度、最新分支、是否存在可续接的跨对话任务，以及与当前任务相关的长期偏好/约束/既往裁决。
+- 开局先调用 `remote_workspace_list`、`remote_git_diff(cwd, stat_only=True)`、`remote_goal_list(cwd=cwd)` 尽量复用已有 Goal（匹配上则续用其 `goal_id`，避免重复建单），并顺手调用 `remote_memory_recall(cwd=...)`，确认仓库干净程度、最新分支、是否存在可续接的跨对话任务，以及与当前任务相关的长期偏好/约束/既往裁决。旧 `remote_workflow_state(action="read")` 仅在识别到历史遗留任务时读取，不自动双写同步。
 - 记忆召回若失败，须在汇报中显式说明“记忆召回失败”及错误，不得静默跳过；若返回 `has_more=true`，须以递增 `offset` 续读直至读完或明确说明未读完的范围。召回 0 命中只表示本次检索无命中，不代表不存在相关历史规则。
 - **先侦察、禁盲猜**：面对新需求、陌生仓库或跨模块改动时，**禁止凭想象盲猜文件路径和数据结构**。必须先调用 `remote_handoff_run(backend="pi", cwd=..., slug="recon", prompt=...)` 派一单**只读侦察**：
   - 明确要求 `pi` **严禁修改任何文件**；
@@ -35,19 +37,21 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 ### 2. Neon 定型并唤醒 `pi` 实施
 - 基于第 1 步侦察到的真实代码事实制定清晰方案：**核心 Data Shape、边界条件、可改路径、禁碰路径、以及明确的本地验证命令**。
 - **复用侦察上下文直接开写**：
+  - 若当前为新需求且开局未命中已有 Goal，首次派单后即调用 `remote_goal_manage(action="create", scope=cwd, title=..., pi_first_run_id=..., last_run_id=..., next_action=...)` 建单并保存返回的 `goal_id`；若已复用旧 Goal，则调用 `remote_goal_manage(action="update", goal_id=..., pi_first_run_id=..., last_run_id=..., round=..., next_action=...)` 同步状态与轮次（编码/审阅开始时递增 `round`，只读侦察不计轮次）。
   - 若刚执行过只读侦察，直接调用 `remote_handoff_resume(first_run_id=pi_first_run_id, slug="impl", prompt=...)` 唤醒刚才已读过代码的同一个 `pi` 会话动手实施（无需重新读文件）；
   - 若跳过了侦察，则调用 `remote_handoff_run(backend="pi", cwd=..., slug="impl", prompt=...)` 并记录 `pi_first_run_id`。
 - 循环调用 `remote_handoff_status(run_id, wait_seconds=5)` 直到终态，然后调 `remote_handoff_result` + `remote_git_diff` **亲眼核对实际改动**（不轻信自述）。
 
 ### 3. 派发 `codex` 只读对抗审阅
-- 调用 `remote_handoff_run(backend="codex", cwd=..., slug="review", prompt=...)`：
+- 调用 `remote_handoff_run(backend="codex", cwd=..., slug="review", prompt=...)`（并在 Goal 上通过 `remote_goal_manage(action="update", goal_id=..., codex_first_run_id=..., last_run_id=...)` 持久化 `codex` `run_id`）：
   - 明确要求 `codex` **只读审阅，不得私自改业务代码**；
   - 要求每条阻断缺陷必须附**跑出的复现命令/测试失败输出，或精确 `file:line` 与只读核查依据**；未证实的猜测单列，不作为阻断项。
 - 同样通过 `remote_handoff_status` + `remote_handoff_result` 收回 `codex` 审阅结论。
 
 ### 4. Neon 裁决 + `Resume Pi` 修复
 - **你来做裁判**：逐条评估 `codex` 意见是否合理——过滤误报、忽略非阻塞的风格吹毛求疵，提炼必须修复的实证问题清单。
-- 若无阻断缺陷且验证命令已通过：更新 `remote_workflow_state` 为 `phase="done"`，向用户汇报最终改动摘要、验证证据与人工上线建议。
+- 若无阻断缺陷且验证命令已通过：调 `remote_goal_manage(action="done", goal_id=..., delivery_note=...)` 结案（历史遗留任务若仍在用旧 `state.json`，才改 `phase="done"`），向用户汇报最终改动摘要、验证证据与人工上线建议。
+- 若需要用户确认/物理介入或遇外部阻塞：分别调 `remote_goal_manage(action="wait_user" | "block", goal_id=..., blocker_reason=..., next_action=...)` 留痕；后续修复再 `update`。
 - 若有必须修复的问题：调用 `remote_handoff_resume(first_run_id=pi_first_run_id, prompt=...)` 带着你的精确裁决唤醒原来的 `pi` 会话继续修改。
 
 ### 5. 铁律与熔断保护
