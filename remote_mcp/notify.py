@@ -29,9 +29,44 @@ _STATUS_ICONS = {
     "aborted": "🛑",
 }
 
+_STATUS_HEADLINES = {
+    "success": "✅ 任务完成",
+    "error": "❌ 任务失败",
+    "failed": "❌ 任务失败",
+    "interrupted": "⚠️ 任务已中止",
+    "canceled": "🚫 任务已取消",
+    "aborted": "🛑 任务已中断",
+}
+
+_BACKEND_ROLES = {
+    "pi": "pi 实施",
+    "codex": "codex 审阅",
+}
+
 _ERROR_CODE_RE = re.compile(r"^(http_\d+|timeout|network_error|missing_config|send_failed|[A-Za-z_][A-Za-z0-9_]*)$")
 _MAX_SEND_ATTEMPTS = 3
 _MAX_RESULT_WAIT_RETRIES = 2
+_SUMMARY_MAX_LINES = 3
+_SUMMARY_MAX_LINE_CHARS = 100
+_SUMMARY_MAX_CHARS = 300
+_LONG_HEX_RE = re.compile(r"[0-9a-fA-F]{17,}")
+_FENCE_RE = re.compile(r"^\s*(?:```+|~~~+)\s*[A-Za-z0-9_+.-]*\s*$")
+_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s*")
+_LIST_BULLET_RE = re.compile(r"^\s*(?:[-*•])\s+")
+_SEPARATOR_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,}|={3,})\s*$")
+_TABLE_SEPARATOR_RE = re.compile(r"^[\s|:\-]+$")
+_TABLE_HEADER_PAIRS = frozenset({
+    ("item", "value"),
+    ("field", "value"),
+    ("key", "value"),
+    ("metric", "value"),
+    ("check", "result"),
+    ("项", "值"),
+    ("项目", "内容"),
+    ("字段", "值"),
+    ("指标", "值"),
+})
+_TASK_PREFIX_RE = re.compile(r"^\d{4}-[A-Za-z0-9_]+-\d+-")
 
 
 def _tasks_dir(tasks_dir: str | None = None) -> str:
@@ -40,6 +75,146 @@ def _tasks_dir(tasks_dir: str | None = None) -> str:
 
 def _db_path(db_path: str | None = None) -> str:
     return db_path or cli_core.DB_PATH
+
+
+def _fallback_task_slug(run_id: str) -> str:
+    """Human-readable task slug when no goal is linked to the run."""
+    clean = (run_id or "").strip()
+    stripped = _TASK_PREFIX_RE.sub("", clean, count=1)
+    return stripped or clean
+
+
+def _status_headline(status: str) -> str:
+    key = (status or "").strip().lower()
+    return _STATUS_HEADLINES.get(key, f"ℹ️ 任务结束（{status}）")
+
+
+def _backend_role(backend: str) -> str:
+    clean = (backend or "").strip()
+    if not clean:
+        return ""
+    return _BACKEND_ROLES.get(clean.lower(), clean)
+
+
+def _lookup_goal_title(cfg: RemoteConfig, run_id: str) -> str:
+    """Read-only goal title lookup by any run id column; never creates the DB."""
+    raw_path = getattr(cfg, "goals_db_path", "") or ""
+    db_path = os.path.expanduser(str(raw_path))
+    if not db_path or not os.path.isfile(db_path):
+        return ""
+    uri = "file:" + quote(os.path.abspath(db_path), safe="/") + "?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+        try:
+            row = conn.execute(
+                "SELECT title FROM goals "
+                "WHERE pi_first_run_id = ? OR codex_first_run_id = ? OR last_run_id = ? "
+                "ORDER BY updated_at DESC LIMIT 1",
+                (run_id, run_id, run_id),
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - goals lookups must never break notifications
+        return ""
+    if not row or row[0] is None:
+        return ""
+    return str(row[0]).strip()
+
+
+def _shorten_hex_match(match: re.Match) -> str:
+    value = match.group(0)
+    return f"{value[:8]}…{value[-4:]}"
+
+
+def _clean_inline_markdown(text: str) -> str:
+    line = _HEADING_RE.sub("", text)
+    line = _LIST_BULLET_RE.sub("", line)
+    line = line.replace("**", "").replace("__", "").replace("`", "")
+    line = _LONG_HEX_RE.sub(_shorten_hex_match, line)
+    return re.sub(r"[ \t]+", " ", line).strip()
+
+
+def _split_table_cells(line: str) -> list[str]:
+    stripped = line.strip()
+    if "|" not in stripped:
+        return []
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    cells = [_clean_inline_markdown(part) for part in stripped.split("|")]
+    return [cell for cell in cells if cell]
+
+
+def _clean_markdown_summary(raw: str) -> str:
+    """Turn Markdown-ish result text into 2-3 clean, concise lines."""
+    if not raw:
+        return ""
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(
+        ch if (ch >= " " or ch in "\n\t") and ord(ch) != 127 else " "
+        for ch in text
+    )
+    lines: list[str] = []
+    for raw_line in text.split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if (
+            _FENCE_RE.match(line)
+            or _SEPARATOR_RE.match(line)
+            or _TABLE_SEPARATOR_RE.match(line)
+        ):
+            continue
+        table_cells = _split_table_cells(line)
+        if len(table_cells) >= 2:
+            if len(table_cells) == 2:
+                if (table_cells[0].lower(), table_cells[1].lower()) in _TABLE_HEADER_PAIRS:
+                    continue
+                line = f"{table_cells[0]}: {table_cells[1]}"
+            else:
+                line = " · ".join(table_cells)
+        else:
+            line = _clean_inline_markdown(line)
+        if not line:
+            continue
+        if len(line) > _SUMMARY_MAX_LINE_CHARS:
+            line = line[: _SUMMARY_MAX_LINE_CHARS - 1].rstrip() + "…"
+        lines.append(line)
+        if len(lines) >= _SUMMARY_MAX_LINES:
+            break
+    summary = "\n".join(lines)
+    if len(summary) > _SUMMARY_MAX_CHARS:
+        summary = summary[: _SUMMARY_MAX_CHARS - 1].rstrip() + "…"
+    return summary
+
+
+def _format_dispatch_time(dispatched_at, created_at: str = "") -> str:
+    if dispatched_at is not None:
+        try:
+            ts = float(dispatched_at)
+            if ts > 0:
+                return datetime.fromtimestamp(ts).strftime("%m-%d %H:%M")
+        except (TypeError, ValueError, OSError, OverflowError):
+            pass
+    raw = str(created_at or "").strip()
+    if raw:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                return datetime.strptime(raw, fmt).strftime("%m-%d %H:%M")
+            except ValueError:
+                continue
+    return ""
+
+
+def _format_elapsed(elapsed: float) -> str:
+    total = int(max(0, elapsed))
+    if total < 60:
+        return f"耗时 {total} 秒"
+    mins, secs = divmod(total, 60)
+    if secs == 0:
+        return f"耗时 {mins} 分"
+    return f"耗时 {mins} 分 {secs} 秒"
 
 
 def _notify_path(run_id: str, tasks_dir: str | None = None) -> str:
@@ -201,26 +376,39 @@ def _read_summary(run_id: str, tasks_dir: str | None = None) -> str:
                     raw = f.read(4096).decode("utf-8", errors="replace")
     except OSError:
         raw = ""
-    cleaned = "".join(
-        ch if (ch >= " " or ch in "\n\t") and ord(ch) != 127 else " " for ch in raw
-    )
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned[:300]
+    return _clean_markdown_summary(raw)
 
 
-def _format_message(status: str, run_id: str, backend: str, cwd: str, elapsed: float, summary: str) -> str:
-    icon = _STATUS_ICONS.get(status, "ℹ️")
-    cwd_name = os.path.basename((cwd or "").rstrip("/")) or (cwd or "")
+def _format_message(
+    status: str,
+    run_id: str,
+    backend: str,
+    cwd: str,
+    elapsed: float,
+    summary: str,
+    goal_title: str = "",
+    dispatched_at=None,
+    created_at: str = "",
+) -> str:
+    headline = _status_headline(status)
+    goal_label = (goal_title or "").strip() or _fallback_task_slug(run_id)
+    time_text = _format_dispatch_time(dispatched_at, created_at)
+    elapsed_text = _format_elapsed(elapsed)
     lines = [
-        f"{icon} Handoff {status}",
-        f"run_id: {run_id}",
-        f"backend: {backend}",
-        f"cwd: {cwd_name}",
-        f"elapsed_seconds: {int(max(0, elapsed))}",
+        headline,
+        f"目标：{goal_label}",
+        f"时间：{time_text or '--'} · {elapsed_text}",
     ]
-    if summary:
-        lines.append("")
-        lines.append(summary)
+    cleaned_summary = _clean_markdown_summary(summary) if summary else ""
+    if cleaned_summary:
+        lines.append("结果：")
+        lines.append(cleaned_summary)
+    else:
+        lines.append("结果：（无输出）")
+    cwd_name = os.path.basename((cwd or "").rstrip("/")) if cwd else ""
+    bottom_parts = [part for part in (cwd_name, _backend_role(backend), run_id) if part]
+    if bottom_parts:
+        lines.append(" · ".join(bottom_parts))
     return "\n".join(lines)
 
 
@@ -273,16 +461,31 @@ def process_pending_notifications(
         conn = sqlite3.connect(uri, uri=True, timeout=1.0)
         conn.row_factory = sqlite3.Row
         try:
-            cursor = conn.execute(
-                f"SELECT run_id, status, backend, cwd FROM runs WHERE run_id IN ({placeholders})",
-                run_ids,
-            )
-            for row in cursor.fetchall():
-                rows[str(row["run_id"])] = {
-                    "status": row["status"],
-                    "backend": row["backend"],
-                    "cwd": row["cwd"],
-                }
+            try:
+                cursor = conn.execute(
+                    f"SELECT run_id, status, backend, cwd, created_at FROM runs WHERE run_id IN ({placeholders})",
+                    run_ids,
+                )
+                for row in cursor.fetchall():
+                    rows[str(row["run_id"])] = {
+                        "status": row["status"],
+                        "backend": row["backend"],
+                        "cwd": row["cwd"],
+                        "created_at": row["created_at"],
+                    }
+            except sqlite3.OperationalError:
+                # Older/minimal runs tables may omit created_at; notifications still work.
+                cursor = conn.execute(
+                    f"SELECT run_id, status, backend, cwd FROM runs WHERE run_id IN ({placeholders})",
+                    run_ids,
+                )
+                for row in cursor.fetchall():
+                    rows[str(row["run_id"])] = {
+                        "status": row["status"],
+                        "backend": row["backend"],
+                        "cwd": row["cwd"],
+                        "created_at": "",
+                    }
         finally:
             conn.close()
     except sqlite3.Error:
@@ -303,11 +506,15 @@ def process_pending_notifications(
         if status not in TERMINAL_STATUSES:
             summary["pending"] += 1
             continue
-        try:
-            dispatched_at = float(data.get("dispatched_at") or time.time())
-        except (TypeError, ValueError):
-            dispatched_at = time.time()
-        elapsed = time.time() - dispatched_at
+        raw_dispatched = data.get("dispatched_at")
+        dispatched_at = None
+        if raw_dispatched is not None:
+            try:
+                dispatched_at = float(raw_dispatched)
+            except (TypeError, ValueError):
+                dispatched_at = None
+        elapsed_origin = dispatched_at if dispatched_at is not None else time.time()
+        elapsed = time.time() - elapsed_origin
         if elapsed < 0:
             elapsed = 0
 
@@ -337,8 +544,19 @@ def process_pending_notifications(
 
         backend = str(row.get("backend") or data.get("backend") or "")
         cwd_value = str(row.get("cwd") or data.get("cwd") or "")
+        goal_title = _lookup_goal_title(cfg, run_id)
         summary_text = _read_summary(run_id, base_dir)
-        text = _format_message(status, run_id, backend, cwd_value, elapsed, summary_text)
+        text = _format_message(
+            status,
+            run_id,
+            backend,
+            cwd_value,
+            elapsed,
+            summary_text,
+            goal_title=goal_title,
+            dispatched_at=dispatched_at,
+            created_at=str(row.get("created_at") or ""),
+        )
 
         if sender is None and (not token or not chat_id):
             ok, code = False, "missing_config"
