@@ -25,6 +25,8 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 15. `remote_artifact_ticket`：签发一次性工件票据——`direction="upload"` 返回一次性 `PUT` URL 与 `curl_cmd`（raw body 上传）；`direction="download"` 仅对 `artifacts_dir` 内已存在文件返回一次性 `GET` URL 与 `curl_cmd`。票据为一次性消费，过期/重放即失效，须重签。
 16. `remote_artifact_list`：只读列出 `artifacts_dir` 内工件（`name`/`path`/`size_bytes`/`mime`/`modified_at`，按修改时间倒序）。
 
+> **Gemini 生图直传**：Gemini 对话生成的图片已落盘容器本地目录，可在容器内执行一次性 `PUT` 票据返回的 `curl_cmd`（`curl -T`）上传至 `artifacts_dir`（默认 `~/.handoff/artifacts/`），勿误判为无法直传。
+
 > **工件路径安全红线**：上传回执与列表中的 `path` 仅作数据使用（定位文件、回传 `name` 给下载票据等），**禁止直接把 `path` 拼进 shell 命令字符串**；需要执行命令时只能使用经服务端 `shlex.quote` 生成的 `curl_cmd`，或将路径作为独立参数结构化传入，严防路径注入。
 
 ## 标准五步闭环工作流
@@ -53,7 +55,7 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 - 同样通过 `remote_handoff_status` + `remote_handoff_result` 收回 `codex` 审阅结论。
 
 ### 4. Neon 裁决 + `Resume Pi` 修复
-- **你来做裁判**：逐条评估 `codex` 意见是否合理——过滤误报、忽略非阻塞的风格吹毛求疵，提炼必须修复的实证问题清单。
+- **你来做裁判**：逐条评估 `codex` 意见是否合理——过滤误报、忽略非阻塞的风格吹毛求疵，提炼必须修复的实证问题清单。**严禁照单全收 Codex 意见**，必须剔除理论边界与过度防御，只修真实 Bug、明显错误与失败测试。
 - 若无阻断缺陷且验证命令已通过：调 `remote_goal_manage(action="done", goal_id=..., delivery_note=...)` 结案（历史遗留任务若仍在用旧 `state.json`，才改 `phase="done"`），向用户汇报最终改动摘要、验证证据与人工上线建议。
 - 若需要用户确认/物理介入或遇外部阻塞：分别调 `remote_goal_manage(action="wait_user" | "block", goal_id=..., blocker_reason=..., next_action=...)` 留痕；后续修复再 `update`。
 - 若有必须修复的问题：调用 `remote_handoff_resume(first_run_id=pi_first_run_id, prompt=...)` 带着你的精确裁决唤醒原来的 `pi` 会话继续修改。
@@ -77,6 +79,8 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 - **任务分流**：代码改动严格走五步闭环（Recon → Pi → Codex → 裁决）；纯运维、环境配置、下载校验、文件备份、硬件/设备调试等**非代码任务**，采用“只读侦察 → 执行 → 核验”即可，无需强行派发 `codex` 审阅。非代码任务只需任选白名单内合法目录作为 `cwd` 派发 `pi`，无需调用 `remote_git_diff`。
 - **免反复确认（直接执行到底）**：在用户已授权的目标下，探测免密 `sudo -n true`、安装独立用户态 CLI 工具/常规依赖包/`udev` 规则（改前备份原规则）、下载与校验文件、只读诊断（`dmesg`/`lsusb`/`getprop`/`fastboot getvar` 等）应**直接连续跑完再统一汇报**，不要逐步反问用户。下载或设备等待类命令务必带超时参数，若长期停在 `running` 及时核查或用 `remote_handoff_abort` 中止。
 - **向 `pi` 传参防反问**：`handoff` 不会向 `pi` 注入全局 `system_prompt`，派发非交互执行任务时，必须在 `prompt` 中直接写明“**在授权范围内直接执行到底，遇非门禁的前置依赖直接处理，勿以‘要我执行吗’反问**”。
+- **快慢路径分流**：公开检索、资料汇总与轻量整合由 Gemini 直接闭环，避免无谓派单；仅遇反爬、登录态、本地私有环境或需执行命令时才派 `pi`，首单一次给齐目标、保存路径与返回摘要格式，减少多轮往返。
+- **检索→整合→落盘默认模板**：整合后的知识文档默认由 `pi` 落盘到 `/home/arnold_wang/Projects/inbox/`（Markdown + 精简 frontmatter，附件放同名子目录）；有长期价值的结论收尾以 `remote_memory_save(..., status="proposed")` 挂入 `memory.db`。
 - **真正的停顿门禁**：仅在①开局一次性对齐缺失偏好、②破坏性/不可逆操作（清空数据、刷写分区、删除重要文件、`git push` 主分支、重启系统级服务、以及 `rmmod`/`modprobe -r`/卸载或修改网络与内核系统驱动前先只读核对设备归属）、③高危写入前必须做的一次性兼容性/回滚后路总检未通过、或④需要用户物理/GUI 介入时，才停下来向用户确认。
 
 ### 重大与不可逆错误安全红线
