@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -22,9 +23,10 @@ from .config import (
     validate_slug,
 )
 
-_MAX_WAIT_SECONDS = 25
+_MAX_WAIT_SECONDS = 10
 _MAX_DIFF_CHARS = 16_000
 _MAX_RESULT_CHARS = 12_000
+_PENDING_STATUSES = ("", "running", "pending")
 
 
 def _handoff_bin() -> str:
@@ -284,19 +286,17 @@ def _read_db_row(run_id: str) -> dict[str, Any] | None:
         conn.close()
 
 
-def poll_status(run_id: str, wait_seconds: int = 0) -> dict[str, Any]:
-    """Query run status from handoff.db, optionally waiting up to 25 seconds."""
-    clean_id = validate_run_id(run_id)
-    clamped_wait = max(0, min(int(wait_seconds or 0), _MAX_WAIT_SECONDS))
-    deadline = time.monotonic() + clamped_wait
+def _clamp_wait(wait_seconds: int) -> int:
+    """Clamp a requested wait to [0, _MAX_WAIT_SECONDS]."""
+    return max(0, min(int(wait_seconds or 0), _MAX_WAIT_SECONDS))
 
-    row = _read_db_row(clean_id)
-    while time.monotonic() < deadline:
-        if row and str(row.get("status") or "").lower() not in ("", "running", "pending"):
-            break
-        time.sleep(min(1.0, max(0.1, deadline - time.monotonic())))
-        row = _read_db_row(clean_id)
 
+def _is_terminal(row: dict[str, Any] | None) -> bool:
+    return bool(row) and str(row.get("status") or "").lower() not in _PENDING_STATUSES
+
+
+def _status_result(clean_id: str, row: dict[str, Any] | None) -> dict[str, Any]:
+    """Shape a status payload from a (possibly missing) handoff.db row."""
     _, out_path, result_path = task_paths(clean_id)
     if not row:
         return {
@@ -305,11 +305,9 @@ def poll_status(run_id: str, wait_seconds: int = 0) -> dict[str, Any]:
             "result_ready": os.path.isfile(result_path),
             "tail_progress": _tail_progress(out_path),
         }
-
-    status = str(row.get("status") or "unknown")
     return {
         "run_id": clean_id,
-        "status": status,
+        "status": str(row.get("status") or "unknown"),
         "backend": row.get("backend") or "",
         "cwd": row.get("cwd") or "",
         "session_id": row.get("session_id") or "",
@@ -317,6 +315,32 @@ def poll_status(run_id: str, wait_seconds: int = 0) -> dict[str, Any]:
         "result_ready": os.path.isfile(result_path),
         "tail_progress": _tail_progress(out_path),
     }
+
+
+def poll_status(run_id: str, wait_seconds: int = 0) -> dict[str, Any]:
+    """Query run status from handoff.db, optionally waiting up to _MAX_WAIT_SECONDS."""
+    clean_id = validate_run_id(run_id)
+    deadline = time.monotonic() + _clamp_wait(wait_seconds)
+
+    row = _read_db_row(clean_id)
+    while time.monotonic() < deadline and not _is_terminal(row):
+        time.sleep(min(1.0, max(0.1, deadline - time.monotonic())))
+        row = _read_db_row(clean_id)
+
+    return _status_result(clean_id, row)
+
+
+async def poll_status_async(run_id: str, wait_seconds: int = 0) -> dict[str, Any]:
+    """Async twin of poll_status: sleeps via asyncio and queries the DB off-loop."""
+    clean_id = validate_run_id(run_id)
+    deadline = time.monotonic() + _clamp_wait(wait_seconds)
+
+    row = await asyncio.to_thread(_read_db_row, clean_id)
+    while time.monotonic() < deadline and not _is_terminal(row):
+        await asyncio.sleep(min(1.0, max(0.1, deadline - time.monotonic())))
+        row = await asyncio.to_thread(_read_db_row, clean_id)
+
+    return _status_result(clean_id, row)
 
 
 def read_result(

@@ -51,7 +51,7 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
             "Remote asynchronous orchestrator for local coding agents (pi, codex) "
             "via handoff and Rex. Call `remote_skill_guide` first if you have not read "
             "the workflow protocol in this session. Never assume synchronous completion: "
-            "dispatch, poll status (wait_seconds <= 25), then read result.md and git diff. "
+            "dispatch, poll status (wait_seconds <= 10, default 5), then read result.md and git diff. "
             "For long-lived preferences/decisions, check `remote_memory_recall` at start "
             "and save candidates as `proposed` via `remote_memory_save`."
         ),
@@ -149,10 +149,12 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
             return _err_text(exc)
 
     @mcp.tool()
-    def remote_handoff_status(run_id: str, wait_seconds: int = 20) -> str:
-        """Poll run_id status in handoff.db, waiting up to 25s for completion."""
+    async def remote_handoff_status(run_id: str, wait_seconds: int = 5) -> str:
+        """Poll run_id status in handoff.db, waiting up to 10s for completion."""
         try:
-            return _json_text(runner.poll_status(run_id=run_id, wait_seconds=wait_seconds))
+            return _json_text(
+                await runner.poll_status_async(run_id=run_id, wait_seconds=wait_seconds)
+            )
         except Exception as exc:
             return _err_text(exc)
 
@@ -291,7 +293,7 @@ def build_asgi_app(cfg: RemoteConfig):
     )
     return mcp.streamable_http_app(
         streamable_http_path="/mcp",
-        stateless_http=False,
+        stateless_http=True,
         transport_security=security,
         host=cfg.listen_host,
     )

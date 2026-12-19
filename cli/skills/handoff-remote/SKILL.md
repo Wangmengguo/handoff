@@ -13,7 +13,7 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 3. `remote_git_diff`：只读核对目标仓库的 `git status` 与实际代码改动（支持 `stat_only` 与分页）。
 4. `remote_handoff_run`：异步拉起首轮任务（立即返回 `run_id`，**绝不阻塞等待完成**）。
 5. `remote_handoff_resume`：沿用既有会话上下文（`first_run_id`）下发增量修正或复审指令，立即返回新 `run_id`。
-6. `remote_handoff_status`：轮询 `run_id` 状态（建议 `wait_seconds=20`，单次上限 25s，防止网关超时）。
+6. `remote_handoff_status`：轮询 `run_id` 状态（默认 `wait_seconds=5`，单次上限 10s，防止网关超时）。
 7. `remote_handoff_result`：任务终态后读取 `.result.md`（超长时分页读取）或失败尾部日志。
 8. `remote_workflow_state`：在 `<cwd>/.handoff-remote/state.json` 读写跨任务状态（`round`、`phase`、`pi_first_run_id`、`codex_first_run_id`），用于多轮跨对话续接。
 9. `remote_handoff_abort`：发现失控或死循环时立即中止指定 `run_id`。
@@ -37,7 +37,7 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 - **复用侦察上下文直接开写**：
   - 若刚执行过只读侦察，直接调用 `remote_handoff_resume(first_run_id=pi_first_run_id, slug="impl", prompt=...)` 唤醒刚才已读过代码的同一个 `pi` 会话动手实施（无需重新读文件）；
   - 若跳过了侦察，则调用 `remote_handoff_run(backend="pi", cwd=..., slug="impl", prompt=...)` 并记录 `pi_first_run_id`。
-- 循环调用 `remote_handoff_status(run_id, wait_seconds=20)` 直到终态，然后调 `remote_handoff_result` + `remote_git_diff` **亲眼核对实际改动**（不轻信自述）。
+- 循环调用 `remote_handoff_status(run_id, wait_seconds=5)` 直到终态，然后调 `remote_handoff_result` + `remote_git_diff` **亲眼核对实际改动**（不轻信自述）。
 
 ### 3. 派发 `codex` 只读对抗审阅
 - 调用 `remote_handoff_run(backend="codex", cwd=..., slug="review", prompt=...)`：

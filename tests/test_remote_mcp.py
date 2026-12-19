@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -9,6 +10,8 @@ import os
 import secrets
 import sqlite3
 import subprocess
+import threading
+import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -17,7 +20,7 @@ from starlette.testclient import TestClient
 from cli import core as cli_core
 from remote_mcp import config as rcfg
 from remote_mcp import runner
-from remote_mcp.server import build_asgi_app
+from remote_mcp.server import build_asgi_app, build_mcp_server
 
 
 def _make_git_repo(path: str) -> str:
@@ -44,6 +47,23 @@ def _make_cfg(tmp_path, repo: str, password: str = "s3cret-pass") -> rcfg.Remote
         oauth_db_path=str(tmp_path / "remote_oauth.db"),
         use_rex=False,
     )
+
+
+def _issue_test_token(cfg: rcfg.RemoteConfig) -> str:
+    """Mint a Bearer token straight into the OAuth DB (skips the PKCE browser dance)."""
+    from remote_mcp.oauth import SingleAdminOAuthProvider
+
+    provider = SingleAdminOAuthProvider(cfg)
+    return provider._issue_token_pair("pytest-client", ["handoff:remote"], None, None).access_token
+
+
+def _jsonrpc_payload(resp) -> dict:
+    """Parse a JSON-RPC reply that may arrive as JSON or as an SSE data line."""
+    raw = resp.text
+    if raw.startswith("event:") or "data:" in raw:
+        data_lines = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")]
+        return json.loads(data_lines[-1])
+    return resp.json()
 
 
 def test_password_hash_and_verify():
@@ -195,18 +215,12 @@ def test_oauth_pkce_and_mcp_tools_over_public_host(tmp_path):
             },
         )
         assert init_res.status_code == 200
-        session_id = init_res.headers.get("mcp-session-id")
-        assert session_id
+        # Stateless transport: no session is created or echoed back.
+        assert init_res.headers.get("mcp-session-id") is None
 
-        notif_headers = {**headers, "mcp-session-id": session_id}
-        client.post(
-            "/mcp",
-            headers=notif_headers,
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-        )
         tools_res = client.post(
             "/mcp",
-            headers=notif_headers,
+            headers=headers,
             json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         )
         assert tools_res.status_code == 200
@@ -325,3 +339,141 @@ def test_read_skill_guide():
     assert not guide_data["guide"].startswith("---")
     assert "remote_handoff_run" in guide_data["guide"]
     assert "remote_handoff_resume" in guide_data["guide"]
+
+
+def test_stateless_http_repeated_posts_without_session(tmp_path):
+    repo = _make_git_repo(str(tmp_path / "proj"))
+    cfg = _make_cfg(tmp_path, repo)
+    app = build_asgi_app(cfg)
+    headers = {
+        "Authorization": f"Bearer {_issue_test_token(cfg)}",
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+
+    with TestClient(app, base_url="https://handoff-linux.example.com") as client:
+        calls = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest", "version": "1.0"},
+                },
+            },
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "remote_workspace_list", "arguments": {}},
+            },
+        ]
+        for payload in calls:
+            res = client.post("/mcp", headers=headers, json=payload)
+            assert res.status_code == 200, res.text
+            # Stateless: every POST is self-contained, no session header is issued.
+            assert res.headers.get("mcp-session-id") is None
+            body = _jsonrpc_payload(res)
+            assert body["id"] == payload["id"]
+            assert "error" not in body
+
+
+def test_status_tool_defaults_and_wait_clamp(tmp_path):
+    repo = _make_git_repo(str(tmp_path / "proj"))
+    cfg = _make_cfg(tmp_path, repo)
+    mcp, _provider = build_mcp_server(cfg)
+
+    tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    status_tool = tools["remote_handoff_status"]
+    assert status_tool.input_schema["properties"]["wait_seconds"]["default"] == 5
+    assert "10s" in status_tool.description
+
+    assert runner._MAX_WAIT_SECONDS == 10
+    assert runner._clamp_wait(999) == 10
+    assert runner._clamp_wait(5) == 5
+    assert runner._clamp_wait(None) == 0
+    assert runner._clamp_wait(-3) == 0
+
+
+def _isolate_handoff_state(tmp_path, monkeypatch) -> None:
+    """Point handoff.db / tasks dir at tmp_path so poll_status tests stay hermetic."""
+    db_dir = tmp_path / "handoff_state" / "runs"
+    tasks_dir = tmp_path / "handoff_state" / "tasks"
+    db_dir.mkdir(parents=True)
+    tasks_dir.mkdir(parents=True)
+    monkeypatch.setattr(cli_core, "DB_DIR", str(db_dir))
+    monkeypatch.setattr(cli_core, "DB_PATH", str(db_dir / "handoff.db"))
+    monkeypatch.setattr(cli_core, "TASKS_DIR", str(tasks_dir))
+    monkeypatch.setattr(
+        runner,
+        "task_paths",
+        lambda rid: (
+            str(tasks_dir / f"{rid}.prompt.md"),
+            str(tasks_dir / f"{rid}.out.txt"),
+            str(tasks_dir / f"{rid}.result.md"),
+        ),
+    )
+    monkeypatch.setattr(runner, "get_db", lambda: cli_core.get_db())
+
+
+def test_poll_status_async(tmp_path, monkeypatch):
+    repo = _make_git_repo(str(tmp_path / "proj"))
+    _make_cfg(tmp_path, repo)
+    _isolate_handoff_state(tmp_path, monkeypatch)
+
+    conn = cli_core.get_db()
+    run_id, _uid, _jsonl = cli_core.create_run(conn, repo, "hi", "pi", session_id="s-1", slug="test")
+    conn.execute("UPDATE runs SET status = 'running' WHERE run_id = ?", (run_id,))
+    conn.commit()
+    conn.close()
+
+    # Pending row: waits out wait_seconds via asyncio.sleep, then reports running.
+    started = time.monotonic()
+    st = asyncio.run(runner.poll_status_async(run_id, wait_seconds=1))
+    elapsed = time.monotonic() - started
+    assert st["status"] == "running"
+    assert st["session_id"] == "s-1"
+    assert 0.5 <= elapsed < 2.5
+
+    conn = cli_core.get_db()
+    conn.execute("UPDATE runs SET status = 'success' WHERE run_id = ?", (run_id,))
+    conn.commit()
+    conn.close()
+
+    # Terminal row: returns without sleeping.
+    started = time.monotonic()
+    st = asyncio.run(runner.poll_status_async(run_id, wait_seconds=9))
+    assert st["status"] == "success"
+    assert time.monotonic() - started < 1.0
+
+
+def test_poll_status_async_returns_early_on_terminal(tmp_path, monkeypatch):
+    repo = _make_git_repo(str(tmp_path / "proj"))
+    _isolate_handoff_state(tmp_path, monkeypatch)
+
+    conn = cli_core.get_db()
+    run_id, _uid, _jsonl = cli_core.create_run(conn, repo, "hi", "pi", slug="test")
+    conn.execute("UPDATE runs SET status = 'running' WHERE run_id = ?", (run_id,))
+    conn.commit()
+    conn.close()
+
+    def _finish_later() -> None:
+        time.sleep(0.3)
+        conn = cli_core.get_db()
+        conn.execute("UPDATE runs SET status = 'success' WHERE run_id = ?", (run_id,))
+        conn.commit()
+        conn.close()
+
+    flipper = threading.Thread(target=_finish_later)
+    flipper.start()
+    started = time.monotonic()
+    st = asyncio.run(runner.poll_status_async(run_id, wait_seconds=5))
+    elapsed = time.monotonic() - started
+    flipper.join()
+
+    # Status flipped to terminal mid-poll: return early instead of waiting the full 5s.
+    assert st["status"] == "success"
+    assert elapsed < 2.0
