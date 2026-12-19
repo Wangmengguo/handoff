@@ -22,6 +22,7 @@ from urllib.parse import quote
 from starlette.responses import JSONResponse, StreamingResponse
 
 from cli.core import ensure_private_dir
+from .artifact_manifest import delete_artifacts, get_manifest_map, upsert_artifact
 from .config import RemoteConfig, ValidationError
 
 _MAX_TICKETS = 128
@@ -58,12 +59,21 @@ def sanitize_filename(name: str) -> str:
     return cleaned
 
 
+def _meta_text(value: Any) -> str:
+    return str(value).strip() if value is not None else ""
+
+
 @dataclass
 class Ticket:
     direction: str
     filename: str
     expires_at: float
     consumed: bool = False
+    purpose: str = ""
+    prompt_summary: str = ""
+    goal_id: str = ""
+    source: str = ""
+    tags: str = ""
 
 
 class TicketStore:
@@ -96,7 +106,16 @@ class TicketStore:
             self._cleanup_expired_locked(time.time())
 
     def issue(
-        self, direction: str, filename: str, ttl_seconds: int = 300
+        self,
+        direction: str,
+        filename: str,
+        ttl_seconds: int = 300,
+        *,
+        purpose: str = "",
+        prompt_summary: str = "",
+        goal_id: str = "",
+        source: str = "",
+        tags: str = "",
     ) -> tuple[str, int]:
         """Mint a ticket; returns (raw_token, clamped_ttl)."""
         ttl = _clamp_ttl(ttl_seconds)
@@ -112,6 +131,11 @@ class TicketStore:
                 direction=direction,
                 filename=filename,
                 expires_at=now + ttl,
+                purpose=_meta_text(purpose),
+                prompt_summary=_meta_text(prompt_summary),
+                goal_id=_meta_text(goal_id),
+                source=_meta_text(source),
+                tags=_meta_text(tags),
             )
         return token, ttl
 
@@ -200,6 +224,11 @@ def create_ticket(
     direction: str,
     name: str = "",
     ttl_seconds: int = 300,
+    purpose: str = "",
+    prompt_summary: str = "",
+    goal_id: str = "",
+    source: str = "",
+    tags: str = "",
 ) -> dict[str, Any]:
     """Issue a one-time upload/download ticket URL."""
     if not cfg.public_base_url:
@@ -213,7 +242,16 @@ def create_ticket(
     else:
         filename = sanitize_filename(name) if name else "artifact.bin"
 
-    token, ttl = store.issue(clean_direction, filename, ttl_seconds)
+    token, ttl = store.issue(
+        clean_direction,
+        filename,
+        ttl_seconds,
+        purpose=purpose,
+        prompt_summary=prompt_summary,
+        goal_id=goal_id,
+        source=source,
+        tags=tags,
+    )
     url = f"{cfg.public_base_url.rstrip('/')}/artifacts/t/{token}"
     if clean_direction == "upload":
         local_file = name if name and "\x00" not in name else filename
@@ -297,6 +335,23 @@ async def _handle_upload(cfg: RemoteConfig, ticket: Ticket, request):
         fd = None
         os.replace(part_path, final_path)
         completed = True
+        try:
+            upsert_artifact(
+                cfg,
+                name=final_name,
+                size_bytes=size,
+                mime=_mime_for(final_name),
+                sha256=hasher.hexdigest(),
+                purpose=ticket.purpose,
+                prompt_summary=ticket.prompt_summary,
+                goal_id=ticket.goal_id,
+                source=ticket.source,
+                tags=ticket.tags,
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "artifact manifest upsert failed for %s", final_name, exc_info=True
+            )
     except OSError as exc:
         status = 507 if exc.errno == errno.ENOSPC else 500
         return _error_response(status, "storage_error")
@@ -483,30 +538,74 @@ def _iter_regular_files(dir_path: str):
         os.close(dir_fd)
 
 
-def list_artifacts(cfg: RemoteConfig, limit: int = 20) -> list[dict[str, Any]]:
-    """List non-.part regular files in artifacts_dir, newest first."""
+def _tag_tokens(tags: str) -> set[str]:
+    normalized = (tags or "").replace(";", ",").replace("\n", ",")
+    return {token.strip().lower() for token in normalized.split(",") if token.strip()}
+
+
+def _matches_artifact_filters(
+    entry: dict[str, Any], goal_id: str, tag: str, query: str
+) -> bool:
+    clean_goal = _meta_text(goal_id)
+    if clean_goal and entry.get("goal_id", "") != clean_goal:
+        return False
+    clean_tag = _meta_text(tag).lower()
+    if clean_tag and clean_tag not in _tag_tokens(entry.get("tags", "")):
+        return False
+    terms = _meta_text(query).lower().split()
+    if terms:
+        haystack = " ".join(
+            str(entry.get(key, "") or "").lower()
+            for key in (
+                "name", "mime", "sha256", "purpose", "prompt_summary",
+                "goal_id", "source", "tags",
+            )
+        )
+        if not all(term in haystack for term in terms):
+            return False
+    return True
+
+
+def list_artifacts(
+    cfg: RemoteConfig,
+    limit: int = 20,
+    goal_id: str = "",
+    tag: str = "",
+    query: str = "",
+) -> list[dict[str, Any]]:
+    """List non-.part regular files in artifacts_dir, newest first, with manifest metadata."""
     try:
         safe_limit = max(1, min(100, int(limit or 20)))
     except (TypeError, ValueError):
         safe_limit = 20
-    entries: list[tuple[float, dict[str, Any]]] = []
+    raw: list[tuple[float, str, os.stat_result]] = []
     for name, st, _dir_fd in _iter_regular_files(cfg.artifacts_dir):
         if name.endswith(".part"):
             continue
-        entries.append(
-            (
-                st.st_mtime,
-                {
-                    "name": name,
-                    "path": os.path.join(cfg.artifacts_dir, name),
-                    "size_bytes": st.st_size,
-                    "mime": _mime_for(name),
-                    "modified_at": datetime.fromtimestamp(
-                        st.st_mtime, tz=timezone.utc
-                    ).isoformat(),
-                },
-            )
-        )
+        raw.append((st.st_mtime, name, st))
+    manifest = get_manifest_map(cfg, [name for _mtime, name, _st in raw])
+    entries: list[tuple[float, dict[str, Any]]] = []
+    for mtime, name, st in raw:
+        meta = manifest.get(name, {})
+        entry = {
+            "name": name,
+            "path": os.path.join(cfg.artifacts_dir, name),
+            "size_bytes": st.st_size,
+            "mime": _mime_for(name),
+            "modified_at": datetime.fromtimestamp(
+                mtime, tz=timezone.utc
+            ).isoformat(),
+            "created_at": meta.get("created_at", ""),
+            "sha256": meta.get("sha256", ""),
+            "purpose": meta.get("purpose", ""),
+            "prompt_summary": meta.get("prompt_summary", ""),
+            "goal_id": meta.get("goal_id", ""),
+            "source": meta.get("source", ""),
+            "tags": meta.get("tags", ""),
+        }
+        if not _matches_artifact_filters(entry, goal_id, tag, query):
+            continue
+        entries.append((mtime, entry))
     entries.sort(key=lambda item: item[0], reverse=True)
     return [entry for _mtime, entry in entries[:safe_limit]]
 
@@ -555,4 +654,6 @@ def prune_artifacts(cfg: RemoteConfig, days: int = 7) -> dict[str, Any]:
                 continue
     finally:
         os.close(dir_fd)
+    if deleted_names:
+        delete_artifacts(cfg, deleted_names)
     return {"deleted": len(deleted_names), "files": deleted_names}

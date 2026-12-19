@@ -28,6 +28,7 @@ def _make_cfg(tmp_path, **overrides) -> rcfg.RemoteConfig:
         oauth_password_hash=rcfg.hash_password("s3cret-pass", iterations=10_000),
         oauth_db_path=str(tmp_path / "remote_oauth.db"),
         artifacts_dir=str(tmp_path / "artifacts"),
+        artifact_manifest_db_path=str(tmp_path / "artifacts-manifest.db"),
         use_rex=False,
     )
     kwargs.update(overrides)
@@ -306,6 +307,7 @@ def test_config_old_yaml_compat_and_roundtrip(tmp_path):
     cfg = rcfg.load_remote_config(str(old_yaml))
     assert cfg.artifacts_dir == rcfg.DEFAULT_ARTIFACTS_DIR
     assert cfg.artifact_max_bytes == 94_371_840
+    assert cfg.artifact_manifest_db_path == rcfg.DEFAULT_ARTIFACT_MANIFEST_DB_PATH
     assert cfg.notify_enabled is False
     assert cfg.notify_telegram_bot_token_env == "TELEGRAM_BOT_TOKEN"
     assert cfg.notify_poll_interval_seconds == 15
@@ -315,6 +317,7 @@ def test_config_old_yaml_compat_and_roundtrip(tmp_path):
         public_base_url="https://example.com",
         artifacts_dir=str(tmp_path / "arts"),
         artifact_max_bytes=12345,
+        artifact_manifest_db_path=str(tmp_path / "arts-manifest.db"),
         notify_enabled=True,
         notify_telegram_bot_token_env="MY_BOT_TOKEN",
         notify_telegram_bot_token="plain-fallback",
@@ -326,11 +329,13 @@ def test_config_old_yaml_compat_and_roundtrip(tmp_path):
     rcfg.save_remote_config(custom, str(saved))
     raw = yaml.safe_load(saved.read_text(encoding="utf-8"))
     assert raw["artifacts"]["max_bytes"] == 12345
+    assert raw["artifacts"]["manifest_db_path"] == str(tmp_path / "arts-manifest.db")
     assert raw["notify"]["enabled"] is True
     assert "proxy" not in raw["notify"]
     reloaded = rcfg.load_remote_config(str(saved))
     assert reloaded.artifacts_dir == custom.artifacts_dir
     assert reloaded.artifact_max_bytes == 12345
+    assert reloaded.artifact_manifest_db_path == str(tmp_path / "arts-manifest.db")
     assert reloaded.notify_enabled is True
     assert reloaded.notify_telegram_bot_token_env == "MY_BOT_TOKEN"
     assert reloaded.notify_telegram_bot_token == "plain-fallback"
@@ -360,3 +365,162 @@ def test_cli_artifacts_list_and_prune(tmp_path, capsys):
     assert rcli.main(["artifacts", "prune", "--config", str(cfg_path), "--days", "7"]) == 0
     assert not os.path.exists(stale)
     assert os.path.exists(kept)
+
+
+def test_upload_writes_manifest_row_with_exact_metadata(tmp_path):
+    from remote_mcp.artifact_manifest import get_manifest_map
+
+    cfg = _make_cfg(tmp_path)
+    app, store = _client_and_store(cfg)
+    ticket = art.create_ticket(
+        cfg,
+        store,
+        "upload",
+        name="report.txt",
+        purpose="release report",
+        prompt_summary="smoke test summary",
+        goal_id="goal_34ca19357e38",
+        source="unit-test",
+        tags="release,docs",
+    )
+    token = _token_from_url(ticket["url"])
+    payload = b"manifest payload\n"
+    with TestClient(app, base_url="https://example.com") as client:
+        resp = client.put(f"/artifacts/t/{token}", content=payload)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+
+    rows = get_manifest_map(cfg)
+    assert list(rows) == [body["filename"]]
+    row = rows[body["filename"]]
+    assert row["name"] == body["filename"]
+    assert row["size_bytes"] == len(payload)
+    assert row["mime"] == "text/plain"
+    assert row["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert row["created_at"].endswith("Z")
+    assert row["purpose"] == "release report"
+    assert row["prompt_summary"] == "smoke test summary"
+    assert row["goal_id"] == "goal_34ca19357e38"
+    assert row["source"] == "unit-test"
+    assert row["tags"] == "release,docs"
+    assert stat.S_IMODE(os.stat(cfg.artifact_manifest_db_path).st_mode) == 0o600
+    assert all(
+        not name.endswith((".db", ".db-wal", ".db-shm"))
+        for name in os.listdir(cfg.artifacts_dir)
+    )
+
+
+def test_list_merges_manifest_metadata_and_filters(tmp_path):
+    from remote_mcp.artifact_manifest import upsert_artifact
+
+    cfg = _make_cfg(tmp_path)
+    os.makedirs(cfg.artifacts_dir, exist_ok=True)
+    records = [
+        ("hero-shot.png", "final hero artwork", "goal_alpha", "hero,design", "sunset over hills"),
+        ("notes.txt", "release notes", "goal_beta", "docs", "changelog entries"),
+        ("scratch.bin", "temporary scratch", "goal_alpha", "debug", "raw binary dump"),
+    ]
+    for name, purpose, goal_id, tags, prompt in records:
+        with open(os.path.join(cfg.artifacts_dir, name), "wb") as f:
+            f.write(b"x" * 4)
+        upsert_artifact(
+            cfg,
+            name=name,
+            size_bytes=4,
+            mime="application/octet-stream",
+            sha256=hashlib.sha256(b"x" * 4).hexdigest(),
+            purpose=purpose,
+            prompt_summary=prompt,
+            goal_id=goal_id,
+            source="test-source",
+            tags=tags,
+        )
+
+    listed = art.list_artifacts(cfg, limit=20)
+    by_name = {entry["name"]: entry for entry in listed}
+    assert by_name["hero-shot.png"]["purpose"] == "final hero artwork"
+    assert by_name["hero-shot.png"]["prompt_summary"] == "sunset over hills"
+    assert by_name["hero-shot.png"]["goal_id"] == "goal_alpha"
+    assert by_name["hero-shot.png"]["source"] == "test-source"
+    assert by_name["hero-shot.png"]["tags"] == "hero,design"
+    assert by_name["hero-shot.png"]["sha256"] == hashlib.sha256(b"x" * 4).hexdigest()
+    assert by_name["hero-shot.png"]["created_at"].endswith("Z")
+
+    assert {e["name"] for e in art.list_artifacts(cfg, goal_id="goal_alpha")} == {
+        "hero-shot.png", "scratch.bin"
+    }
+    assert [e["name"] for e in art.list_artifacts(cfg, tag="HERO")] == ["hero-shot.png"]
+    assert [e["name"] for e in art.list_artifacts(cfg, query="changelog")] == ["notes.txt"]
+    assert {e["name"] for e in art.list_artifacts(cfg, query="goal_alpha")} == {
+        "hero-shot.png", "scratch.bin"
+    }
+    assert [
+        e["name"] for e in art.list_artifacts(cfg, goal_id="goal_alpha", tag="design")
+    ] == ["hero-shot.png"]
+
+
+def test_legacy_file_without_manifest_row_lists_cleanly(tmp_path):
+    cfg = _make_cfg(tmp_path)
+    os.makedirs(cfg.artifacts_dir, exist_ok=True)
+    legacy_path = os.path.join(cfg.artifacts_dir, "legacy.txt")
+    with open(legacy_path, "w", encoding="utf-8") as f:
+        f.write("legacy")
+
+    listed = art.list_artifacts(cfg, limit=20)
+    assert len(listed) == 1
+    entry = listed[0]
+    assert entry["name"] == "legacy.txt"
+    assert entry["path"] == legacy_path
+    assert entry["size_bytes"] == 6
+    assert entry["mime"] == "text/plain"
+    for key in ("created_at", "sha256", "purpose", "prompt_summary", "goal_id", "source", "tags"):
+        assert entry[key] == ""
+    assert art.list_artifacts(cfg, goal_id="goal_missing") == []
+    assert not os.path.exists(cfg.artifact_manifest_db_path)
+
+
+def test_prune_removes_manifest_rows_for_deleted_files(tmp_path):
+    from remote_mcp.artifact_manifest import get_manifest_map, upsert_artifact
+
+    cfg = _make_cfg(tmp_path)
+    os.makedirs(cfg.artifacts_dir, exist_ok=True)
+    old_path = os.path.join(cfg.artifacts_dir, "old.txt")
+    new_path = os.path.join(cfg.artifacts_dir, "new.txt")
+    for path in (old_path, new_path):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("data")
+        upsert_artifact(cfg, name=os.path.basename(path), size_bytes=4)
+    old_time = time.time() - 30 * 86400
+    os.utime(old_path, (old_time, old_time))
+
+    pruned = art.prune_artifacts(cfg, days=7)
+    assert pruned["deleted"] == 1
+    assert pruned["files"] == ["old.txt"]
+    assert set(get_manifest_map(cfg)) == {"new.txt"}
+    assert os.path.exists(new_path)
+
+def test_upload_survives_manifest_write_failure(tmp_path, caplog):
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
+    cfg = _make_cfg(
+        tmp_path,
+        artifact_manifest_db_path=str(blocker / "manifest.db"),
+    )
+    app, store = _client_and_store(cfg)
+    ticket = art.create_ticket(
+        cfg, store, "upload", name="durable.txt", goal_id="goal_durable"
+    )
+    token = _token_from_url(ticket["url"])
+    payload = b"published despite manifest failure"
+    with caplog.at_level(logging.WARNING):
+        with TestClient(app, base_url="https://example.com") as client:
+            resp = client.put(f"/artifacts/t/{token}", content=payload)
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+    assert body["ok"] is True
+    published = body["path"]
+    assert os.path.exists(published)
+    with open(published, "rb") as f:
+        assert f.read() == payload
+    assert any("manifest" in rec.getMessage().lower() for rec in caplog.records)
+

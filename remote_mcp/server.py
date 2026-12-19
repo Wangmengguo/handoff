@@ -313,20 +313,43 @@ def build_mcp_server(cfg: RemoteConfig) -> tuple[MCPServer, SingleAdminOAuthProv
         direction: str,
         name: str = "",
         ttl_seconds: int = 300,
+        purpose: str = "",
+        prompt_summary: str = "",
+        goal_id: str = "",
+        source: str = "",
+        tags: str = "",
     ) -> str:
         """Issue a one-time artifact upload (PUT) or download (GET) ticket URL."""
         try:
             return _json_text(
-                create_ticket(cfg, store, direction=direction, name=name, ttl_seconds=ttl_seconds)
+                create_ticket(
+                    cfg,
+                    store,
+                    direction=direction,
+                    name=name,
+                    ttl_seconds=ttl_seconds,
+                    purpose=purpose,
+                    prompt_summary=prompt_summary,
+                    goal_id=goal_id,
+                    source=source,
+                    tags=tags,
+                )
             )
         except Exception as exc:
             return _err_text(exc)
 
     @mcp.tool()
-    def remote_artifact_list(limit: int = 20) -> str:
+    def remote_artifact_list(
+        limit: int = 20,
+        goal_id: str = "",
+        tag: str = "",
+        query: str = "",
+    ) -> str:
         """List artifacts in artifacts_dir (newest first); returned paths are data only."""
         try:
-            artifacts = list_artifacts(cfg, limit=limit)
+            artifacts = list_artifacts(
+                cfg, limit=limit, goal_id=goal_id, tag=tag, query=query
+            )
             return _json_text({"artifacts": artifacts, "count": len(artifacts)})
         except Exception as exc:
             return _err_text(exc)

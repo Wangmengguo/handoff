@@ -19,6 +19,7 @@ DEFAULT_REMOTE_CONFIG_PATH = os.path.expanduser("~/.handoff/remote.yaml")
 DEFAULT_OAUTH_DB_PATH = os.path.expanduser("~/.handoff/remote_oauth.db")
 DEFAULT_MEMORY_DB_PATH = os.path.expanduser("~/.handoff/memory.db")
 DEFAULT_GOALS_DB_PATH = os.path.expanduser("~/.handoff/goals.db")
+DEFAULT_ARTIFACT_MANIFEST_DB_PATH = os.path.expanduser("~/.handoff/artifacts-manifest.db")
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8788
 DEFAULT_REX_SESSION = "remote-handoff"
@@ -97,6 +98,7 @@ class RemoteConfig:
     notify_telegram_chat_id: str = ""
     notify_poll_interval_seconds: int = DEFAULT_NOTIFY_POLL_SECONDS
     notify_min_elapsed_seconds: int = DEFAULT_NOTIFY_MIN_ELAPSED_SECONDS
+    artifact_manifest_db_path: str = DEFAULT_ARTIFACT_MANIFEST_DB_PATH
 
     @property
     def public_hostname(self) -> str:
@@ -185,6 +187,12 @@ def load_remote_config(path: str | None = None) -> RemoteConfig:
             or artifacts_raw.get("artifact_max_bytes")
             or DEFAULT_ARTIFACT_MAX_BYTES
         ),
+        artifact_manifest_db_path=os.path.expanduser(
+            str(
+                artifacts_raw.get("manifest_db_path")
+                or DEFAULT_ARTIFACT_MANIFEST_DB_PATH
+            )
+        ),
         notify_enabled=bool(notify_raw.get("enabled", False)),
         notify_telegram_bot_token_env=str(
             notify_raw.get("telegram_bot_token_env") or "TELEGRAM_BOT_TOKEN"
@@ -222,6 +230,7 @@ def save_remote_config(cfg: RemoteConfig, path: str | None = None) -> str:
         "artifacts": {
             "dir": cfg.artifacts_dir,
             "max_bytes": cfg.artifact_max_bytes,
+            "manifest_db_path": cfg.artifact_manifest_db_path,
         },
         "notify": {
             "enabled": cfg.notify_enabled,
