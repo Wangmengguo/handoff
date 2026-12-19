@@ -23,6 +23,10 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8788
 DEFAULT_REX_SESSION = "remote-handoff"
 DEFAULT_BACKENDS = ["pi", "codex"]
+DEFAULT_ARTIFACTS_DIR = os.path.expanduser("~/.handoff/artifacts")
+DEFAULT_ARTIFACT_MAX_BYTES = 94_371_840
+DEFAULT_NOTIFY_POLL_SECONDS = 15
+DEFAULT_NOTIFY_MIN_ELAPSED_SECONDS = 30
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,48}$")
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$")
@@ -85,6 +89,14 @@ class RemoteConfig:
     use_rex: bool = True
     rex_session: str = DEFAULT_REX_SESSION
     pre_registered_clients: list[PreRegisteredClient] = field(default_factory=list)
+    artifacts_dir: str = DEFAULT_ARTIFACTS_DIR
+    artifact_max_bytes: int = DEFAULT_ARTIFACT_MAX_BYTES
+    notify_enabled: bool = False
+    notify_telegram_bot_token_env: str = "TELEGRAM_BOT_TOKEN"
+    notify_telegram_bot_token: str = ""
+    notify_telegram_chat_id: str = ""
+    notify_poll_interval_seconds: int = DEFAULT_NOTIFY_POLL_SECONDS
+    notify_min_elapsed_seconds: int = DEFAULT_NOTIFY_MIN_ELAPSED_SECONDS
 
     @property
     def public_hostname(self) -> str:
@@ -124,6 +136,12 @@ def load_remote_config(path: str | None = None) -> RemoteConfig:
     goals_raw = raw.get("goals") or {}
     if not isinstance(goals_raw, dict):
         goals_raw = {}
+    artifacts_raw = raw.get("artifacts") or {}
+    if not isinstance(artifacts_raw, dict):
+        artifacts_raw = {}
+    notify_raw = raw.get("notify") or {}
+    if not isinstance(notify_raw, dict):
+        notify_raw = {}
     clients: list[PreRegisteredClient] = []
     for entry in oauth_raw.get("clients") or []:
         if not isinstance(entry, dict) or not entry.get("client_id"):
@@ -155,6 +173,32 @@ def load_remote_config(path: str | None = None) -> RemoteConfig:
         use_rex=bool(raw.get("use_rex", True)),
         rex_session=str(raw.get("rex_session") or DEFAULT_REX_SESSION),
         pre_registered_clients=clients,
+        artifacts_dir=os.path.expanduser(
+            str(
+                artifacts_raw.get("dir")
+                or artifacts_raw.get("artifacts_dir")
+                or DEFAULT_ARTIFACTS_DIR
+            )
+        ),
+        artifact_max_bytes=int(
+            artifacts_raw.get("max_bytes")
+            or artifacts_raw.get("artifact_max_bytes")
+            or DEFAULT_ARTIFACT_MAX_BYTES
+        ),
+        notify_enabled=bool(notify_raw.get("enabled", False)),
+        notify_telegram_bot_token_env=str(
+            notify_raw.get("telegram_bot_token_env") or "TELEGRAM_BOT_TOKEN"
+        ),
+        notify_telegram_bot_token=str(notify_raw.get("telegram_bot_token") or ""),
+        notify_telegram_chat_id=str(notify_raw.get("telegram_chat_id") or ""),
+        notify_poll_interval_seconds=int(
+            notify_raw.get("poll_interval_seconds") or DEFAULT_NOTIFY_POLL_SECONDS
+        ),
+        notify_min_elapsed_seconds=int(
+            DEFAULT_NOTIFY_MIN_ELAPSED_SECONDS
+            if notify_raw.get("min_elapsed_seconds") is None
+            else notify_raw["min_elapsed_seconds"]
+        ),
     )
 
 
@@ -174,6 +218,18 @@ def save_remote_config(cfg: RemoteConfig, path: str | None = None) -> str:
         },
         "goals": {
             "db_path": cfg.goals_db_path,
+        },
+        "artifacts": {
+            "dir": cfg.artifacts_dir,
+            "max_bytes": cfg.artifact_max_bytes,
+        },
+        "notify": {
+            "enabled": cfg.notify_enabled,
+            "telegram_bot_token_env": cfg.notify_telegram_bot_token_env,
+            "telegram_bot_token": cfg.notify_telegram_bot_token,
+            "telegram_chat_id": cfg.notify_telegram_chat_id,
+            "poll_interval_seconds": cfg.notify_poll_interval_seconds,
+            "min_elapsed_seconds": cfg.notify_min_elapsed_seconds,
         },
         "oauth": {
             "password_hash": cfg.oauth_password_hash,

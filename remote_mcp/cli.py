@@ -88,9 +88,15 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    import logging
+
     import uvicorn
+    from .artifacts import TicketTokenLogFilter
     from .server import build_asgi_app
 
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, TicketTokenLogFilter) for f in access_logger.filters):
+        access_logger.addFilter(TicketTokenLogFilter())
     cfg = load_remote_config(args.config)
     app = build_asgi_app(cfg)
     uvicorn.run(
@@ -125,6 +131,45 @@ def _cmd_memory(args: argparse.Namespace) -> int:
             if result.get("truncated"):
                 print("warning: memory export truncated at 16000 characters", file=sys.stderr)
             return 0
+    except (ValidationError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 2
+
+
+def _cmd_artifacts(args: argparse.Namespace) -> int:
+    from .artifacts import list_artifacts, prune_artifacts
+    from .config import ValidationError
+
+    try:
+        cfg = load_remote_config(args.config)
+        if args.artifacts_command == "list":
+            result = {"artifacts": list_artifacts(cfg, limit=args.limit)}
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.artifacts_command == "prune":
+            result = prune_artifacts(cfg, days=args.days)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+    except (ValidationError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 2
+
+
+def _cmd_notify(args: argparse.Namespace) -> int:
+    from .config import ValidationError
+    from .notify import send_test_notification
+
+    try:
+        cfg = load_remote_config(args.config)
+        if args.notify_command == "test":
+            ok, code = send_test_notification(cfg)
+            if ok:
+                print("ok")
+                return 0
+            print(f"error: {code}", file=sys.stderr)
+            return 1
     except (ValidationError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -190,6 +235,20 @@ def main(argv: list[str] | None = None) -> int:
 
     p_goal = sub.add_parser("goal", help="Manage local goals DB (list/purge)")
     goal_sub = p_goal.add_subparsers(dest="goal_command", required=True)
+    p_artifacts = sub.add_parser("artifacts", help="Manage local artifacts dir (list/prune)")
+    art_sub = p_artifacts.add_subparsers(dest="artifacts_command", required=True)
+    p_art_list = art_sub.add_parser("list", help="List artifacts as JSON")
+    p_art_list.add_argument("--config", default=None)
+    p_art_list.add_argument("--limit", type=int, default=20)
+    p_art_prune = art_sub.add_parser("prune", help="Delete artifacts older than --days")
+    p_art_prune.add_argument("--config", default=None)
+    p_art_prune.add_argument("--days", type=int, default=7)
+
+    p_notify = sub.add_parser("notify", help="Manage Telegram notifications")
+    notify_sub = p_notify.add_subparsers(dest="notify_command", required=True)
+    p_notify_test = notify_sub.add_parser("test", help="Send one Telegram test notification")
+    p_notify_test.add_argument("--config", default=None)
+
     p_goal_purge = goal_sub.add_parser("purge", help="Physically purge one goal by id")
     p_goal_purge.add_argument("goal_id", metavar="ID")
     p_goal_purge.add_argument("--config", default=None)
@@ -211,6 +270,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_memory(args)
     if args.command == "goal":
         return _cmd_goal(args)
+    if args.command == "artifacts":
+        return _cmd_artifacts(args)
+    if args.command == "notify":
+        return _cmd_notify(args)
     return 2
 
 

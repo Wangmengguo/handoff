@@ -22,6 +22,10 @@ description: 云端编排器（如 Gemini Task / Neon）通过 Remote MCP + Rex 
 12. `remote_memory_manage`：管理记忆——`approve`/`forget` 为写操作（软删保留原因），`list_proposed`/`export` 只读。
 13. `remote_goal_list`：只读列出短期 Goals（接力板）；`cwd=""` 返回全部作用域，非空返回 `global` + 归一仓库作用域，支持 `status`（默认 `open`）与分页，并只读联查 `last_run_status`。
 14. `remote_goal_manage`：写 Goals——`create/update/wait_user/block/done/cancel/reopen` 动作驱动状态机（`round` 单调递增）。**新任务一律只写 `Goals`，严禁与旧 `remote_workflow_state` 双写**；旧 `state.json` 仅续接历史遗留任务。
+15. `remote_artifact_ticket`：签发一次性工件票据——`direction="upload"` 返回一次性 `PUT` URL 与 `curl_cmd`（raw body 上传）；`direction="download"` 仅对 `artifacts_dir` 内已存在文件返回一次性 `GET` URL 与 `curl_cmd`。票据为一次性消费，过期/重放即失效，须重签。
+16. `remote_artifact_list`：只读列出 `artifacts_dir` 内工件（`name`/`path`/`size_bytes`/`mime`/`modified_at`，按修改时间倒序）。
+
+> **工件路径安全红线**：上传回执与列表中的 `path` 仅作数据使用（定位文件、回传 `name` 给下载票据等），**禁止直接把 `path` 拼进 shell 命令字符串**；需要执行命令时只能使用经服务端 `shlex.quote` 生成的 `curl_cmd`，或将路径作为独立参数结构化传入，严防路径注入。
 
 ## 标准五步闭环工作流
 

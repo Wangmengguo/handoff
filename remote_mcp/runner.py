@@ -22,6 +22,7 @@ from .config import (
     validate_run_id,
     validate_slug,
 )
+from .notify import enqueue_notify
 
 _MAX_WAIT_SECONDS = 10
 _MAX_DIFF_CHARS = 16_000
@@ -139,7 +140,27 @@ def _ensure_rex_session(rex_bin: str, session_label: str, cwd: str) -> None:
         )
 
 
-def _launch_async(cfg: RemoteConfig, run_id: str, cwd: str, cmd: list[str]) -> dict[str, Any]:
+def _maybe_enqueue_notify(
+    cfg: RemoteConfig, run_id: str, backend: str, cwd: str, cmd: list[str] | None = None
+) -> None:
+    if not cfg.notify_enabled:
+        return
+    resolved_backend = backend or ""
+    if not resolved_backend and cmd and "--backend" in cmd:
+        try:
+            resolved_backend = str(cmd[cmd.index("--backend") + 1])
+        except (IndexError, ValueError):
+            resolved_backend = ""
+    tasks_dir = os.path.dirname(_remote_meta_path(run_id))
+    try:
+        enqueue_notify(cfg, run_id, resolved_backend, cwd, tasks_dir=tasks_dir)
+    except Exception:
+        pass
+
+
+def _launch_async(
+    cfg: RemoteConfig, run_id: str, cwd: str, cmd: list[str], backend: str = ""
+) -> dict[str, Any]:
     """Launch a handoff command asynchronously via Rex (preferred) or detached Popen."""
     rex_bin = shutil.which("rex") if cfg.use_rex else None
     if rex_bin:
@@ -175,6 +196,7 @@ def _launch_async(cfg: RemoteConfig, run_id: str, cwd: str, cmd: list[str]) -> d
             "rex_block_id": block_id,
         }
         _write_remote_meta(run_id, meta)
+        _maybe_enqueue_notify(cfg, run_id, backend, cwd, cmd)
         return meta
 
     _, out_path, _ = task_paths(run_id)
@@ -190,6 +212,7 @@ def _launch_async(cfg: RemoteConfig, run_id: str, cwd: str, cmd: list[str]) -> d
         )
     meta = {"runner": "detached", "pid": proc.pid, "launch_log": launch_log}
     _write_remote_meta(run_id, meta)
+    _maybe_enqueue_notify(cfg, run_id, backend, cwd, cmd)
     return meta
 
 
@@ -212,7 +235,7 @@ def dispatch_run(
         cmd.append("--pro")
     cmd.append(prompt_path)
 
-    meta = _launch_async(cfg, run_id, clean_cwd, cmd)
+    meta = _launch_async(cfg, run_id, clean_cwd, cmd, backend=clean_backend)
     return {
         "run_id": run_id,
         "status": "dispatched",
@@ -252,7 +275,7 @@ def dispatch_resume(
         cmd.append("--pro")
     cmd.append(prompt_path)
 
-    meta = _launch_async(cfg, run_id, clean_cwd, cmd)
+    meta = _launch_async(cfg, run_id, clean_cwd, cmd, backend=clean_backend)
     return {
         "run_id": run_id,
         "parent_run_id": clean_parent,

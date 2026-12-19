@@ -45,6 +45,7 @@ def _make_cfg(tmp_path, repo: str, password: str = "s3cret-pass") -> rcfg.Remote
         allowed_backends=["pi", "codex"],
         oauth_password_hash=rcfg.hash_password(password, iterations=10_000),
         oauth_db_path=str(tmp_path / "remote_oauth.db"),
+        artifacts_dir=str(tmp_path / "artifacts"),
         use_rex=False,
     )
 
@@ -247,8 +248,10 @@ def test_oauth_pkce_and_mcp_tools_over_public_host(tmp_path):
             "remote_memory_manage",
             "remote_goal_list",
             "remote_goal_manage",
+            "remote_artifact_ticket",
+            "remote_artifact_list",
         }.issubset(tool_names)
-        assert len(tool_names) == 14
+        assert len(tool_names) == 16
 
 
 def test_runner_git_diff_status_result_and_workflow_state(tmp_path, monkeypatch):
